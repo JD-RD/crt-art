@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>noel-crt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{cursor:none}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+       color:#9a9a9a;opacity:.85;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+  body.hud-off #hud{display:none}
+</style>
+</head>
+<body class="hud-off">
+<canvas id="c"></canvas>
+<div id="hud"></div>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 a;
+void main(){ gl_Position = vec4(a, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+
+uniform vec2  uRes;   // framebuffer en pixels
+uniform float uTime;  // secondes
+out vec4 outColor;
+
+// ---- variante CRT (TV Curtis 5" N&B, NTSC, 4:3) --------------------------
+// trait clair sur fond noir (craie), zone de sécurité 84 % (surbalayage),
+// trait plus épais, grain plus grossier, flocons plus gros. Tout en luminance.
+const float TOTAL      = 8.4553;
+const float DRAW_START = 0.6;
+const float DRAW_SPEED = 1.30;   // unités/s -> trait complet en ~7,2 s
+const float SCALE      = 0.84;   // réduction pour rester dans la zone visible du tube
+
+mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+
+float hash(vec2 p){
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm2(vec2 p){
+  return 0.62 * noise(p) + 0.38 * noise(rot(0.6) * p * 2.03 + 7.3);
+}
+
+// distance au segment [a, b] tronqué à la portion déjà tracée
+float cutSeg(vec2 p, vec2 a, vec2 b, float s0, float ln, float drawLen){
+  float t = (drawLen - s0) / ln;
+  if (t <= 0.0) return 1e9;
+  vec2 pa = p - a;
+  vec2 ba = (b - a) * min(t, 1.0);
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+
+// 24 segments déroulés : sol (4) + sapin (15) + étoile à 5 branches (5)
+float strokeDist(vec2 p, float drawLen){
+  float d = 1e9;
+  d = min(d, cutSeg(p, vec2(-1.3000,-0.6600), vec2(-0.6700,-0.6000), 0.0000, 0.6329, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.6700,-0.6000), vec2(0.0000,-0.6200), 0.6329, 0.6703, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0000,-0.6200), vec2(0.6700,-0.6000), 1.3031, 0.6703, drawLen));
+  d = min(d, cutSeg(p, vec2(0.6700,-0.6000), vec2(1.3000,-0.6600), 1.9734, 0.6329, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0000,0.6200), vec2(-0.1700,0.3000), 2.6063, 0.3624, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.1700,0.3000), vec2(-0.0550,0.3300), 2.9687, 0.1188, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.0550,0.3300), vec2(-0.3100,-0.0400), 3.0875, 0.4494, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.3100,-0.0400), vec2(-0.1100,-0.0100), 3.5369, 0.2022, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.1100,-0.0100), vec2(-0.4000,-0.4200), 3.7391, 0.5022, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.4000,-0.4200), vec2(-0.0650,-0.4200), 4.2413, 0.3350, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.0650,-0.4200), vec2(-0.0650,-0.6200), 4.5763, 0.2000, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.0650,-0.6200), vec2(0.0650,-0.6200), 4.7763, 0.1300, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0650,-0.6200), vec2(0.0650,-0.4200), 4.9063, 0.2000, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0650,-0.4200), vec2(0.4000,-0.4200), 5.1063, 0.3350, drawLen));
+  d = min(d, cutSeg(p, vec2(0.4000,-0.4200), vec2(0.1100,-0.0100), 5.4413, 0.5022, drawLen));
+  d = min(d, cutSeg(p, vec2(0.1100,-0.0100), vec2(0.3100,-0.0400), 5.9435, 0.2022, drawLen));
+  d = min(d, cutSeg(p, vec2(0.3100,-0.0400), vec2(0.0550,0.3300), 6.1457, 0.4494, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0550,0.3300), vec2(0.1700,0.3000), 6.5951, 0.1188, drawLen));
+  d = min(d, cutSeg(p, vec2(0.1700,0.3000), vec2(0.0000,0.6200), 6.7139, 0.3624, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0000,0.9750), vec2(-0.0852,0.7127), 7.0763, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.0852,0.7127), vec2(0.1379,0.8748), 7.3521, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(0.1379,0.8748), vec2(-0.1379,0.8748), 7.6279, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.1379,0.8748), vec2(0.0852,0.7127), 7.9037, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0852,0.7127), vec2(0.0000,0.9750), 8.1795, 0.2758, drawLen));
+  return d;
+}
+
+// flocons plus gros et plus espacés (le tube avale les petits points)
+float snow(vec2 uv, float t){
+  float a = 0.0;
+  for (int k = 0; k < 2; k++){
+    float fk = float(k);
+    vec2 q = uv * (2.6 + fk * 1.9);
+    q.y += t * (0.14 + fk * 0.09);
+    q.x += 0.18 * sin(t * 0.31 + fk * 2.1) + 0.07 * sin(q.y * 0.9 + fk);
+    vec2 id = floor(q);
+    vec2 fr = fract(q) - 0.5;
+    float h = hash(id * 1.37 + fk * 11.0 + 3.0);
+    if (h > 0.90){
+      vec2 off = (vec2(hash(id + 1.3), hash(id + 2.7)) - 0.5) * 0.46;
+      float rad = 0.034 + 0.034 * fract(h * 5.7);
+      float dd = length(fr - off) - rad;
+      float fade = smoothstep(0.50, 0.36, abs(fr.y - off.y)) * smoothstep(0.50, 0.40, abs(fr.x - off.x));
+      a = max(a, (1.0 - smoothstep(-0.02, 0.03, dd)) * fade * (0.70 - 0.16 * fk));
+    }
+  }
+  return a;
+}
+
+void main(){
+  float minRes = min(uRes.x, uRes.y);
+  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / minRes;
+  float t = uTime;
+
+  // tremblement de main (boil 8 i/s), un peu plus discret pour le tube
+  float tb = floor(t * 8.0) / 8.0;
+  vec2 wob = vec2(noise(uv * 1.6 + vec2(0.0, tb * 0.7)),
+                  noise(uv * 1.6 + vec2(5.3, 2.1 - tb * 0.5))) - 0.5;
+  vec2 p = uv / SCALE + wob * 0.011 + 0.0016 * vec2(sin(tb * 0.29), cos(tb * 0.23));
+  p.y -= 0.02;   // remonte le dessin de quelques pixels (marge haute du tube)
+
+  // tracé progressif
+  float drawLen = clamp((t - DRAW_START) * DRAW_SPEED, 0.0, TOTAL);
+  float d = strokeDist(p, drawLen);
+
+  // mine de craie : épaisse, bord irrégulier
+  float press = 0.78 + 0.44 * noise(p * 7.0 + 13.0);
+  float w = 0.0145 * press + 0.0018 * (noise(p * 70.0) - 0.5);
+
+  float aa = max(fwidth(d), 1e-5) * 1.1;
+  float cov = 1.0 - smoothstep(w - aa, w + aa, d);
+
+  // halo de phosphore (le tube bombe les traits clairs)
+  float halo = (1.0 - smoothstep(w * 0.6, w * 5.0, d)) * 0.22;
+
+  // grain grossier (pas de bruit haute fréquence : il aliaserait en NTSC)
+  float tooth = fbm2(p * 95.0);
+  float grain = 0.60 + 0.40 * smoothstep(0.28, 0.72, tooth);
+  float ink = clamp(cov * grain + halo * (0.45 + 0.55 * grain), 0.0, 1.0);
+
+  // fond quasi noir (léger bruit pour éviter le banding)
+  float lum = 0.010 + 0.008 * noise(uv * 3.0 + 9.0);
+  lum = max(lum, ink * 0.92);
+
+  // flocons
+  float sa = snow(uv, tb) * (0.62 + 0.38 * grain);
+  lum = max(lum, sa * 0.68 * (1.0 - ink));
+
+  outColor = vec4(vec3(lum), 1.0);
+}
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const hud = document.getElementById('hud');
+  const gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'high-performance'
+  });
+  if (!gl) { hud.textContent = 'WebGL2 indisponible'; console.error('CRT-ART no webgl2'); return; }
+
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src.trim());
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const msg = gl.getShaderInfoLog(s);
+      console.error('CRT-ART shader error: ' + msg);
+      hud.textContent = 'shader: ' + msg;
+      throw new Error(msg);
+    }
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const msg = gl.getProgramInfoLog(prog);
+    console.error('CRT-ART link error: ' + msg);
+    hud.textContent = 'link: ' + msg;
+    return;
+  }
+  gl.useProgram(prog);
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes  = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+
+  const SCALES = [1.0, 0.75, 0.5, 0.35];
+  let scaleIdx = 0;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const s = SCALES[scaleIdx];
+    const w = Math.max(1, Math.round(window.innerWidth  * dpr * s));
+    const h = Math.max(1, Math.round(window.innerHeight * dpr * s));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // #static : saute l'animation du tracé (captures, écrans de veille)
+  const STATIC = location.hash.includes('static');
+  const t0 = performance.now() - (STATIC ? 9000 : 0);
+
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  console.log('CRT-ART renderer: ' + renderer);
+  console.log('CRT-ART screen: ' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + (window.devicePixelRatio || 1));
+
+  let frames = 0, lastReport = performance.now(), fps = 0, lastLog = 0;
+
+  function frame(now) {
+    resize();
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, (now - t0) / 1000);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    frames++;
+    const dt = now - lastReport;
+    if (dt >= 1000) {
+      fps = frames * 1000 / dt;
+      frames = 0; lastReport = now;
+      hud.textContent =
+        fps.toFixed(1) + ' fps  ' + canvas.width + 'x' + canvas.height + '  scale ' + SCALES[scaleIdx] + '\n' +
+        renderer + '\n' +
+        'h hud  r scale  f fullscreen  q quit';
+      if (now - lastLog > 3000) {
+        lastLog = now;
+        console.log('CRT-ART fps: ' + fps.toFixed(1) + ' at ' + canvas.width + 'x' + canvas.height + ' (' + renderer + ')');
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'h') document.body.classList.toggle('hud-off');
+    else if (k === 'r') scaleIdx = (scaleIdx + 1) % SCALES.length;
+    else if (k === 'f') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    }
+    else if (k === 'q' || k === 'escape') { try { window.close(); } catch (_) {} }
+  });
+})();
+</script>
+</body>
+</html>

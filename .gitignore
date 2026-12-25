@@ -1,0 +1,21 @@
+# logs, captures et fichiers temporaires locaux
+*.log
+*.pid
+*.tmp
+*.webm
+*.mkv
+*.mov
+*.mp4
+
+# éditeurs / OS
+*~
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+.directory
+
+# divers
+node_modules/
+.env
+__pycache__/

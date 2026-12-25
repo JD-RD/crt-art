@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>crt-art</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{cursor:none}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+       color:#8f8;opacity:.72;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+  body.hud-off #hud{display:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"></div>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 a;
+void main(){ gl_Position = vec4(a, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+uniform vec2  uRes;   // taille réelle du framebuffer, en pixels
+uniform float uTime;  // secondes
+out vec4 outColor;
+
+mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+
+float hash(vec2 p){
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm(vec2 p){
+  float v = 0.0, amp = 0.5;
+  for (int i = 0; i < 5; i++){
+    v += amp * noise(p);
+    p = rot(0.6) * p * 2.02 + 11.7;
+    amp *= 0.5;
+  }
+  return v;
+}
+
+vec3 pal(float t){
+  return 0.5 + 0.5 * cos(6.28318 * (t * vec3(0.90, 0.70, 0.50) + vec3(0.0, 0.25, 0.55)));
+}
+
+void main(){
+  // coordonnées normalisées par le plus petit côté -> même cadrage en 1366x768 et en 16:10/4:3
+  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / min(uRes.x, uRes.y);
+  vec2 p  = uv * 1.6;
+  float t = uTime * 0.08;
+
+  vec2 q = vec2(fbm(p + vec2(0.0, t)), fbm(p + vec2(5.2, 1.3 - t)));
+  vec2 r = vec2(fbm(p + 3.0 * q + vec2(1.7, 9.2) + t * 0.6),
+                fbm(p + 3.0 * q + vec2(8.3, 2.8) - t * 0.4));
+  float f = fbm(p + 3.5 * r);
+
+  vec3 col = pal(f + 0.15 * t + 0.25 * r.x);
+  col *= 0.35 + 0.90 * f;
+  col = pow(col, vec3(1.25));
+  col += 0.15 * pow(vec3(f * f * 1.4), vec3(3.0));
+  col *= 1.0 - 0.35 * dot(uv, uv) / 2.0;   // vignette douce
+
+  outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const hud = document.getElementById('hud');
+  const gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'high-performance'
+  });
+  if (!gl) { hud.textContent = 'WebGL2 indisponible'; console.error('CRT-ART no webgl2'); return; }
+
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src.trim());
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const msg = gl.getShaderInfoLog(s);
+      console.error('CRT-ART shader error: ' + msg);
+      hud.textContent = 'shader: ' + msg;
+      throw new Error(msg);
+    }
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const msg = gl.getProgramInfoLog(prog);
+    console.error('CRT-ART link error: ' + msg);
+    hud.textContent = 'link: ' + msg;
+    return;
+  }
+  gl.useProgram(prog);
+
+  // plein écran : un seul triangle
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes  = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+
+  // échelle de résolution interne (touche r) — baisser si le GPU sature
+  const SCALES = [1.0, 0.75, 0.5, 0.35];
+  let scaleIdx = 0;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const s = SCALES[scaleIdx];
+    const w = Math.max(1, Math.round(window.innerWidth  * dpr * s));
+    const h = Math.max(1, Math.round(window.innerHeight * dpr * s));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  console.log('CRT-ART renderer: ' + renderer);
+  console.log('CRT-ART screen: ' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + (window.devicePixelRatio || 1));
+
+  const t0 = performance.now();
+  let frames = 0, lastReport = performance.now(), fps = 0, lastLog = 0;
+
+  function frame(now) {
+    resize();
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, (now - t0) / 1000);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    frames++;
+    const dt = now - lastReport;
+    if (dt >= 1000) {
+      fps = frames * 1000 / dt;
+      frames = 0; lastReport = now;
+      hud.textContent =
+        fps.toFixed(1) + ' fps  ' + canvas.width + 'x' + canvas.height + '  scale ' + SCALES[scaleIdx] + '\n' +
+        renderer + '\n' +
+        'h hud  r scale  f fullscreen  q quit';
+      if (now - lastLog > 3000) {
+        lastLog = now;
+        console.log('CRT-ART fps: ' + fps.toFixed(1) + ' at ' + canvas.width + 'x' + canvas.height + ' (' + renderer + ')');
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'h') document.body.classList.toggle('hud-off');
+    else if (k === 'r') scaleIdx = (scaleIdx + 1) % SCALES.length;
+    else if (k === 'f') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    }
+    else if (k === 'q' || k === 'escape') { try { window.close(); } catch (_) {} }
+  });
+})();
+</script>
+</body>
+</html>
