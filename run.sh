@@ -25,6 +25,7 @@ exec "$BIN" \
   --disable-features=Translate,MediaRouter \
   --password-store=basic --use-mock-keychain \
   --autoplay-policy=no-user-gesture-required \
+  --disable-accelerated-video-decode \
   --disable-background-timer-throttling \
   --disable-backgrounding-occluded-windows \
   --disable-renderer-backgrounding \
