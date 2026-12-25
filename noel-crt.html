@@ -32,10 +32,10 @@ out vec4 outColor;
 // ---- variante CRT (TV Curtis 5" N&B, NTSC, 4:3) --------------------------
 // trait clair sur fond noir (craie), zone de sécurité 84 % (surbalayage),
 // trait plus épais, grain plus grossier, flocons plus gros. Tout en luminance.
-const float TOTAL      = 8.4553;
+const float TOTAL      = 8.0166;
 const float DRAW_START = 0.6;
 const float DRAW_SPEED = 1.30;   // unités/s -> trait complet en ~7,2 s
-const float SCALE      = 0.84;   // réduction pour rester dans la zone visible du tube
+const float SCALE      = 1.00;   // 1 = plein cadre (sol ±1.08, marges ~19 % ; haut/bas ~9 %)
 
 mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 
@@ -72,30 +72,30 @@ float cutSeg(vec2 p, vec2 a, vec2 b, float s0, float ln, float drawLen){
 // 24 segments déroulés : sol (4) + sapin (15) + étoile à 5 branches (5)
 float strokeDist(vec2 p, float drawLen){
   float d = 1e9;
-  d = min(d, cutSeg(p, vec2(-1.3000,-0.6600), vec2(-0.6700,-0.6000), 0.0000, 0.6329, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.6700,-0.6000), vec2(0.0000,-0.6200), 0.6329, 0.6703, drawLen));
-  d = min(d, cutSeg(p, vec2(0.0000,-0.6200), vec2(0.6700,-0.6000), 1.3031, 0.6703, drawLen));
-  d = min(d, cutSeg(p, vec2(0.6700,-0.6000), vec2(1.3000,-0.6600), 1.9734, 0.6329, drawLen));
-  d = min(d, cutSeg(p, vec2(0.0000,0.6200), vec2(-0.1700,0.3000), 2.6063, 0.3624, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.1700,0.3000), vec2(-0.0550,0.3300), 2.9687, 0.1188, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.0550,0.3300), vec2(-0.3100,-0.0400), 3.0875, 0.4494, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.3100,-0.0400), vec2(-0.1100,-0.0100), 3.5369, 0.2022, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.1100,-0.0100), vec2(-0.4000,-0.4200), 3.7391, 0.5022, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.4000,-0.4200), vec2(-0.0650,-0.4200), 4.2413, 0.3350, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.0650,-0.4200), vec2(-0.0650,-0.6200), 4.5763, 0.2000, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.0650,-0.6200), vec2(0.0650,-0.6200), 4.7763, 0.1300, drawLen));
-  d = min(d, cutSeg(p, vec2(0.0650,-0.6200), vec2(0.0650,-0.4200), 4.9063, 0.2000, drawLen));
-  d = min(d, cutSeg(p, vec2(0.0650,-0.4200), vec2(0.4000,-0.4200), 5.1063, 0.3350, drawLen));
-  d = min(d, cutSeg(p, vec2(0.4000,-0.4200), vec2(0.1100,-0.0100), 5.4413, 0.5022, drawLen));
-  d = min(d, cutSeg(p, vec2(0.1100,-0.0100), vec2(0.3100,-0.0400), 5.9435, 0.2022, drawLen));
-  d = min(d, cutSeg(p, vec2(0.3100,-0.0400), vec2(0.0550,0.3300), 6.1457, 0.4494, drawLen));
-  d = min(d, cutSeg(p, vec2(0.0550,0.3300), vec2(0.1700,0.3000), 6.5951, 0.1188, drawLen));
-  d = min(d, cutSeg(p, vec2(0.1700,0.3000), vec2(0.0000,0.6200), 6.7139, 0.3624, drawLen));
-  d = min(d, cutSeg(p, vec2(0.0000,0.9750), vec2(-0.0852,0.7127), 7.0763, 0.2758, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.0852,0.7127), vec2(0.1379,0.8748), 7.3521, 0.2758, drawLen));
-  d = min(d, cutSeg(p, vec2(0.1379,0.8748), vec2(-0.1379,0.8748), 7.6279, 0.2758, drawLen));
-  d = min(d, cutSeg(p, vec2(-0.1379,0.8748), vec2(0.0852,0.7127), 7.9037, 0.2758, drawLen));
-  d = min(d, cutSeg(p, vec2(0.0852,0.7127), vec2(0.0000,0.9750), 8.1795, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(-1.0800,-0.6600), vec2(-0.5565,-0.6000), 0.0000, 0.5269, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.5565,-0.6000), vec2(0.0000,-0.6200), 0.5269, 0.5569, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0000,-0.6200), vec2(0.5565,-0.6000), 1.0838, 0.5569, drawLen));
+  d = min(d, cutSeg(p, vec2(0.5565,-0.6000), vec2(1.0800,-0.6600), 1.6406, 0.5269, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0000,0.6200), vec2(-0.1700,0.3000), 2.1676, 0.3624, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.1700,0.3000), vec2(-0.0550,0.3300), 2.5299, 0.1188, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.0550,0.3300), vec2(-0.3100,-0.0400), 2.6488, 0.4494, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.3100,-0.0400), vec2(-0.1100,-0.0100), 3.0981, 0.2022, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.1100,-0.0100), vec2(-0.4000,-0.4200), 3.3004, 0.5022, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.4000,-0.4200), vec2(-0.0650,-0.4200), 3.8026, 0.3350, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.0650,-0.4200), vec2(-0.0650,-0.6200), 4.1376, 0.2000, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.0650,-0.6200), vec2(0.0650,-0.6200), 4.3376, 0.1300, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0650,-0.6200), vec2(0.0650,-0.4200), 4.4676, 0.2000, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0650,-0.4200), vec2(0.4000,-0.4200), 4.6676, 0.3350, drawLen));
+  d = min(d, cutSeg(p, vec2(0.4000,-0.4200), vec2(0.1100,-0.0100), 5.0026, 0.5022, drawLen));
+  d = min(d, cutSeg(p, vec2(0.1100,-0.0100), vec2(0.3100,-0.0400), 5.5048, 0.2022, drawLen));
+  d = min(d, cutSeg(p, vec2(0.3100,-0.0400), vec2(0.0550,0.3300), 5.7070, 0.4494, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0550,0.3300), vec2(0.1700,0.3000), 6.1564, 0.1188, drawLen));
+  d = min(d, cutSeg(p, vec2(0.1700,0.3000), vec2(0.0000,0.6200), 6.2752, 0.3624, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0000,0.9750), vec2(-0.0852,0.7127), 6.6376, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.0852,0.7127), vec2(0.1379,0.8748), 6.9134, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(0.1379,0.8748), vec2(-0.1379,0.8748), 7.1892, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(-0.1379,0.8748), vec2(0.0852,0.7127), 7.4650, 0.2758, drawLen));
+  d = min(d, cutSeg(p, vec2(0.0852,0.7127), vec2(0.0000,0.9750), 7.7408, 0.2758, drawLen));
   return d;
 }
 
@@ -131,7 +131,7 @@ void main(){
   vec2 wob = vec2(noise(uv * 1.6 + vec2(0.0, tb * 0.7)),
                   noise(uv * 1.6 + vec2(5.3, 2.1 - tb * 0.5))) - 0.5;
   vec2 p = uv / SCALE + wob * 0.011 + 0.0016 * vec2(sin(tb * 0.29), cos(tb * 0.23));
-  p.y -= 0.02;   // remonte le dessin de quelques pixels (marge haute du tube)
+  p.y += 0.1575; // décale le dessin vers le bas pour centrer sa boîte englobante (étoile +0.975, sol -0.66)
 
   // tracé progressif
   float drawLen = clamp((t - DRAW_START) * DRAW_SPEED, 0.0, TOTAL);

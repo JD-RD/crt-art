@@ -11,7 +11,7 @@ Pièces d'art génératif WebGL2 **plein écran**, chacune dans un seul fichier 
 | fichier | rendu | cible |
 |---|---|---|
 | `index.html` | **noel-crayon** — scène de Noël minimale : sapin en zigzag tracé d'un seul trait continu, étoile à 5 branches (pentagramme), ligne de sol, flocons ; mine de graphite sur papier blanc, le trait se dessine seul en ~6,5 s puis « boile » à 8 i/s (tremblement de main) | écran LCD 16:9 |
-| `noel-crt.html` | **noel-crt** — même dessin, calibré pour un CRT N&B : trait clair sur fond noir (craie), tout en luminance, zone de sécurité 84 % (surbalayage), trait ~2× plus épais, grain grossier, halo de phosphore, flocons plus gros et plus rares | TV CRT 4:3 via `tv.sh` |
+| `noel-crt.html` | **noel-crt** — même dessin, calibré pour un CRT N&B : trait clair sur fond noir (craie), tout en luminance, cadré plein pot (marges ~40–58 px sur 640×480), trait ~2× plus épais, grain grossier, halo de phosphore, flocons plus gros et plus rares | TV CRT 4:3 via `tv.sh` |
 | `plasma.html` | plasma fbm + domain warp | démo de charge GPU |
 
 ## Démarrage rapide
@@ -34,7 +34,7 @@ Prérequis : Chromium (testé 159) avec accéléré matériel via `--use-angle=g
 ```
 crt-art/
 ├── index.html          pièce noel-crayon (LCD 16:9)
-├── noel-crt.html       variante CRT (luminance, 4:3, zone de sécurité)
+├── noel-crt.html       variante CRT (luminance, 4:3, plein cadre)
 ├── plasma.html         démo plasma fbm
 ├── run.sh              lanceur Chromium plein écran (profil dédié ~/.cache/crt-art-chromium)
 ├── stop.sh             ferme la fenêtre (pkill sur le profil dédié)
@@ -63,8 +63,8 @@ crt-art/
 | | LCD | CRT |
 |---|---|---|
 | fond / trait | papier blanc / graphite foncé | noir / clair (`vec4(vec3(lum),1)`, luminance seule) |
-| cadrage | 1 unité = demi petit côté | idem × `1/0.84` (zone de sécurité surbalayage) |
-| sol | ±1.55 | ±1.30 (marges ~55 px sur 640) |
+| cadrage | 1 unité = demi petit côté | `SCALE = 1.00` (plein cadre) + `p.y += 0.1575` : la boîte englobante du dessin (étoile +0.975 … sol −0.66, centre +0.1575) est recentrée sur l'axe de l'écran |
+| sol | ±1.55 | ±1.08 (marges ~58 px sur 640) ; haut/bas : 50 / 40 px sur 480 |
 | étoile | R 0.112 | R 0.145 |
 | épaisseur | 0.0065·pression | 0.0145·pression |
 | grain | `fbm2(p*250)` | `fbm2(p*95)` (pas de bruit HF, il aliaserait en NTSC) |
@@ -124,11 +124,12 @@ onzep (MacBookAir5,1 : pas de port HDMI, sortie vidéo = Thunderbolt en mini-DP)
 
 - Chromium 159 en `--app=file://… --start-fullscreen` + `--use-angle=gl --ignore-gpu-blocklist` → `ANGLE (Intel, Mesa Intel(R) HD Graphics 4000 (IVB GT2), OpenGL 4.2)`. Sans `--use-angle=gl`, le rendu retombe sur SwiftShader (logiciel).
 - Plein écran 1366×768 confirmé par `xwininfo` (0,0 / 1366×768 / IsViewable) ; 59,9 fps stables.
-- Variante CRT testée dans le vrai mode 4:3 : eDP-1 passé en `640x480` (`xrandr`), plein écran, 59,9 fps, capture `ffmpeg -f x11grab -video_size 640x480`, puis `./tv.sh --restore`.
+- Variante CRT testée dans le vrai mode 4:3 : eDP-1 passé en `640x480` (`xrandr`), plein écran, 59,9 fps, capture `ffmpeg -f x11grab -video_size 640x480`, puis `./tv.sh --restore`. Cadrage mesuré sur la capture : dessin de y=50 à y=439 (marges haut/bas 50/40 px), sol de x=58 à x=582 (marges ~58 px) — recentré et plein cadre.
+- Cadrage CRT v2 : la scène était centrée sur l'origine alors que sa boîte englobante va de −0.66 à +0.975 (centre +0.1575) → le bas de l'écran restait vide (~21 %) ; corrigé par `p.y += 0.1575` (attention au signe : `p = uv + 0.1575` déplace le dessin vers le bas) et `SCALE` 0.84 → 1.00 avec sol raccourci ±1.30 → ±1.08 (sinon les bouts du sol sortaient du cadre).
 - Simulation CRT (sous-échantillonnage 320×240 + flou, bloom, lignes de balayage, bruit) : sapin, étoile, sol lisibles ; flocons partiellement (les plus faibles se noient dans le bruit).
 - Pièges rencontrés : dalle éteinte (DPMS off) ⇒ Chromium throttle `requestAnimationFrame` à ~1 fps (mesurer uniquement écran allumé) ; `ffmpeg x11grab` incruste le pointeur sauf `-draw_mouse 0` ; `#static` nécessaire car `--virtual-time-budget` headless ne fait pas avancer `performance.now()`.
 - Pas d'accès SSH d'onzep vers `jd-mint` : pour l'y faire tourner, copier le dossier (clé USB, `dbup`) et lancer `./run.sh` — mêmes flags ; vérifier le renderer dans les logs.
-- **Premier câblage réel (jd-mint, 2026-12-25)** : MacBook Air 13" (Intel HD Graphics 5000, OpenGL 4.6), 75,3 fps à 1024×768 en **miroir** ; l'image arrive bien à la TV Curtis via le boîtier. Sur les photos : le sketch LCD (`index.html`, papier blanc) était affiché — fond trop lumineux sur le tube, et image déchirée en diagonale + bande grise (verrouillage vertical / PAL-NTSC / mode 1024×768). À corriger : `noel-crt.html`, 640×480, NTSC + V-HOLD. (Le 75 fps vient du miroir non vsync ; la TV ne verra que 60 Hz.)
+- **Premier câblage réel (jd-mint, 2026-12-25)** : MacBook Air 13" (Intel HD Graphics 5000, OpenGL 4.6), 75,3 fps à 1024×768 en **miroir** ; l'image arrive bien à la TV Curtis via le boîtier. Sur les photos : le sketch LCD (`index.html`, papier blanc) était affiché — fond trop lumineux sur le tube, et image déchirée en diagonale + bande grise (verrouillage vertical / PAL-NTSC / mode 1024×768). À corriger : `noel-crt.html`, 640×480, NTSC + V-HOLD. (Le 75 fps vient du miroir non vsync ; la TV ne verra que 60 Hz.) Suite : passage à `noel-crt.html` OK à la TV, puis cadrage recentré (v2) parce que le bas de l'écran restait vide.
 
 ## Notes
 
