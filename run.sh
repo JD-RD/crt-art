@@ -7,8 +7,8 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIECE="index.html"
 if [[ $# -gt 0 && "$1" != -* ]]; then PIECE="$1"; shift; fi
-[[ -f "$DIR/$PIECE" ]] || { echo "crt-art: pièce introuvable: $PIECE" >&2; exit 1; }
-URL="file://$DIR/$PIECE"
+[[ -f "$DIR/${PIECE%%#*}" ]] || { echo "crt-art: pièce introuvable: $PIECE" >&2; exit 1; }
+URL="file://$DIR/$PIECE"   # accepte un fragment : ./run.sh noel-crt.html#scale=0.5&fps=20&static
 PROFILE="${XDG_CACHE_HOME:-$HOME/.cache}/crt-art-chromium"
 BIN="$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)"
 [[ -n "$BIN" ]] || { echo "crt-art: aucun chromium trouvé" >&2; exit 1; }

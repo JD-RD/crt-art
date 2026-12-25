@@ -37,7 +37,6 @@ const float DRAW_START = 0.6;
 const float DRAW_SPEED = 1.30;   // unités/s -> trait complet en ~7,2 s
 const float SCALE      = 1.00;   // 1 = plein cadre (sol ±1.08, marges ~19 % ; haut/bas ~9 %)
 
-mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 
 float hash(vec2 p){
   p = fract(p * vec2(123.34, 345.45));
@@ -53,10 +52,6 @@ float noise(vec2 p){
   float c = hash(i + vec2(0.0, 1.0));
   float d = hash(i + vec2(1.0, 1.0));
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-float fbm2(vec2 p){
-  return 0.62 * noise(p) + 0.38 * noise(rot(0.6) * p * 2.03 + 7.3);
 }
 
 // distance au segment [a, b] tronqué à la portion déjà tracée
@@ -148,7 +143,7 @@ void main(){
   float halo = (1.0 - smoothstep(w * 0.6, w * 5.0, d)) * 0.22;
 
   // grain grossier (pas de bruit haute fréquence : il aliaserait en NTSC)
-  float tooth = fbm2(p * 95.0);
+  float tooth = noise(p * 95.0);   // 1 octave suffit : grain grossier, 2× moins de hash
   float grain = 0.60 + 0.40 * smoothstep(0.28, 0.72, tooth);
   float ink = clamp(cov * grain + halo * (0.45 + 0.55 * grain), 0.0, 1.0);
 
@@ -210,8 +205,19 @@ void main(){
   const uRes  = gl.getUniformLocation(prog, 'uRes');
   const uTime = gl.getUniformLocation(prog, 'uTime');
 
+  // résolution de rendu : l'image est de toute façon douce → on rend plus petit et le
+  // compositeur agrandit en bilinéaire (gratuit). #scale=0.5 force une valeur de la liste.
   const SCALES = [1.0, 0.75, 0.5, 0.35];
-  let scaleIdx = 0;
+  const hashScale = /scale=([0-9.]+)/.exec(location.hash);
+  const DEFAULT_SCALE = 0;   // 1.0 : le coût CPU mesuré est par frame, pas par pixel → plein rés
+  let scaleIdx = hashScale ? Math.max(0, SCALES.indexOf(parseFloat(hashScale[1]))) : DEFAULT_SCALE;
+
+  // cadence de dessin : le boil est à 8 i/s et la neige glisse lentement → 8 i/s suffisent,
+  // et chaque frame dessinée coûte ~10 ms de CPU sur ce laptop (mesuré : 8 i/s = 11 % CPU,
+  // 24 i/s = 33 %, 60 i/s rAF = 29 %) — c'est le nombre de frames qui fait le bruit du ventilo.
+  const hashFps = /fps=([0-9]+)/.exec(location.hash);
+  const FRAME_MS = 1000 / (hashFps ? Math.max(1, parseInt(hashFps[1], 10)) : 8);
+  let lastDraw = -1e9;
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -237,7 +243,12 @@ void main(){
 
   let frames = 0, lastReport = performance.now(), fps = 0, lastLog = 0;
 
-  function frame(now) {
+  // Boucle par setTimeout et non requestAnimationFrame : le rAF à 60 Hz coûte ~11 % de CPU
+  // même sans rien dessiner (BeginFrame + compositeur à chaque vsync). Ici on se réveille
+  // juste au rythme voulu (FRAME_MS) et on ne réveille le GPU que quand on dessine.
+  function frame() {
+    const now = performance.now();
+    lastDraw = now;
     resize();
     gl.uniform2f(uRes, canvas.width, canvas.height);
     gl.uniform1f(uTime, (now - t0) / 1000);
@@ -249,7 +260,7 @@ void main(){
       fps = frames * 1000 / dt;
       frames = 0; lastReport = now;
       hud.textContent =
-        fps.toFixed(1) + ' fps  ' + canvas.width + 'x' + canvas.height + '  scale ' + SCALES[scaleIdx] + '\n' +
+        fps.toFixed(1) + '/' + (1000 / FRAME_MS).toFixed(0) + ' fps  ' + canvas.width + 'x' + canvas.height + '  scale ' + SCALES[scaleIdx] + '\n' +
         renderer + '\n' +
         'h hud  r scale  f fullscreen  q quit';
       if (now - lastLog > 3000) {
@@ -257,9 +268,9 @@ void main(){
         console.log('CRT-ART fps: ' + fps.toFixed(1) + ' at ' + canvas.width + 'x' + canvas.height + ' (' + renderer + ')');
       }
     }
-    requestAnimationFrame(frame);
+    setTimeout(frame, Math.max(0, FRAME_MS - (performance.now() - now)));
   }
-  requestAnimationFrame(frame);
+  setTimeout(frame, 0);
 
   window.addEventListener('keydown', (e) => {
     const k = e.key.toLowerCase();

@@ -25,7 +25,7 @@ Pièces d'art génératif WebGL2 **plein écran**, chacune dans un seul fichier 
 ```
 
 Touches : `h` HUD on/off · `r` échelle de rendu (1 → 0.75 → 0.5 → 0.35) · `f` fullscreen · `q`/Échap quitter.
-`#static` en fin d'URL saute l'animation du tracé (captures).
+Fragments d'URL (acceptés par `run.sh`, entre guillemets à cause du `#`) : `#fps=24` cadence de dessin (défaut **8** i/s = le boil), `#scale=0.5` résolution de rendu, `#static` saute l'animation du tracé (captures).
 `./run.sh --enable-logging=stderr --v=0` remonte les logs `CRT-ART ...` (renderer, résolution, fps toutes les 3 s).
 
 ### Mettre la pièce sur le second écran (bureau étendu, « Join displays »)
@@ -87,8 +87,21 @@ crt-art/
 
 ### Perf (HD Graphics 4000, Ivy Bridge)
 - Version SDF à tableaux (`SEG[24]` lus dynamiquement dans une boucle) : **36 fps**. Réécrite en 24 appels `cutSeg` déroulés + bruits à 1–2 octaves : **59,9 fps**. Sur i965/Mesa, l'indexation dynamique d'un tableau `const` dans une boucle coûte cher.
-- noel-crayon : **59,9 fps** à 1366×768 scale 1 ; noel-crt : **59,9 fps** à 640×480 scale 1.
-- `r` reste la soupape : 0.75 / 0.5 / 0.35 de résolution interne si une pièce plus lourde sature.
+- **Budget ventilo (2026-12-25)** — mesure CPU = somme `utime+stime` de tous les processus Chromium du profil / temps écoulé, **écran allumé** (DPMS off = plus de composite → chiffres faussement bas) :
+
+| cadence | 640×480 (noel-crt) | note |
+|---|---|---|
+| 60 i/s (ancien : rAF continu) | 28,5 % CPU, GPU à 1050 MHz (max) | fan qui monte |
+| 24 i/s (timer) | 33 % | |
+| 12 i/s | 17,6 % | |
+| **8 i/s (défaut actuel)** | **11,5 %**, GPU reste à 350 MHz | = cadence du boil |
+| 2 i/s | 3,1 % | |
+
+  - Le coût est **par frame, pas par pixel** : 24 i/s à 224×168 = 34,2 % ≈ 24 i/s à 640×480 = 32,9 %. Réduire la résolution n'aide pas → `DEFAULT_SCALE` remis à 1.0.
+  - La boucle rAF à 60 Hz coûte ~11 % de CPU **même sans rien dessiner** (BeginFrame + compositeur à chaque vsync) → boucle `setTimeout` au rythme voulu.
+  - Gain total : 28,5 % → 11,5 % à 640×480 (`index.html` à 1366×768 : 12,5 %). Grain `fbm2` → 1 octave de `noise` (moins de hash/pixel), `rot()` retiré.
+  - Le GPU reste à sa fréquence mini (350 MHz) au lieu de 1050 MHz (max) → la chauffe s'effondre. Mesuré sur onzep (HD 4000) ; jd-mint (HD 5000, même génération) profite du même gain puisque tout le coût est dans Chromium, pas dans les shaders.
+- `r` reste la soupape si une pièce plus lourde sature ; `#fps=` pour remonter la cadence (24 ou 30 i/s) si on veut plus fluide au prix du CPU.
 
 ## Chaîne TV CRT
 
