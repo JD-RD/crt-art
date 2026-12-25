@@ -24,9 +24,20 @@ Pièces d'art génératif WebGL2 **plein écran**, chacune dans un seul fichier 
 ./stop.sh               # ferme la fenêtre
 ```
 
-Touches dans la fenêtre : `h` HUD on/off · `r` échelle de rendu interne (1 → 0.75 → 0.5 → 0.35) · `f` fullscreen · `q`/Échap quitter.
-Ajouter `#static` en fin d'URL (`file://…/index.html#static`) saute l'animation du tracé (captures, écrans de veille).
-`./run.sh --enable-logging=stderr --v=0` fait remonter les logs `CRT-ART …` (renderer, résolution, fps toutes les 3 s).
+Touches : `h` HUD on/off · `r` échelle de rendu (1 → 0.75 → 0.5 → 0.35) · `f` fullscreen · `q`/Échap quitter.
+`#static` en fin d'URL saute l'animation du tracé (captures).
+`./run.sh --enable-logging=stderr --v=0` remonte les logs `CRT-ART ...` (renderer, résolution, fps toutes les 3 s).
+
+### Mettre la pièce sur le second écran (bureau étendu, « Join displays »)
+
+```bash
+DISPLAY=:0 xrandr --query | grep connected         # relever la sortie externe (DP-1, HDMI-1…) et son offset +X+Y
+./run.sh noel-crt.html --window-position=X,Y       # Chromium s'ouvre plein écran sur cette sortie (ex. 1366,0)
+./tv.sh                                            # équivalent automatisé : règle le mode 640x480 puis positionne
+./tv.sh --tv-only                                  # si la fenêtre s'ouvre sur le mauvais écran : éteint eDP-1
+```
+Sans script : lancer la pièce, glisser la fenêtre sur la TV, touche `f` (le plein écran suit l'écran où est la fenêtre).
+Dans les réglages d'affichage, régler la résolution de la TV sur **640×480** (4:3 ; 1024×768 est aussi 4:3 et donne le même cadrage).
 
 Prérequis : Chromium (testé 159) avec accéléré matériel via `--use-angle=gl --ignore-gpu-blocklist`, X11. Rien d'autre : ni Node, ni Python pour l'affichage.
 
