@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>mire-crt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{cursor:none}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+       color:#9a9a9a;opacity:.85;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud" style="display:none">mire CRT — h hud · f fullscreen · q quit</div>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 a;
+void main(){ gl_Position = vec4(a, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+uniform vec2  uRes;
+uniform float uTime;
+out vec4 outColor;
+
+// Mire statique pour régler la TV CRT :
+//  - 4 cadres imbriqués : marges 2 %, 6 %, 12 %, 20 % (le plus lumineux = marge 20 %)
+//  - cercle r = 0.65 : doit sortir rond (aspect) ; croix au centre
+//  - barre de niveaux de gris en bas (8 pas de 0.1 à 1.0)
+//  - repère haut (triangle) / bas (carré) pour lire l'orientation
+float line(float d, float th, float aa){
+  return 1.0 - smoothstep(th, th + aa, abs(d));
+}
+
+float frameMask(vec2 uv, vec2 h, float th, float aa){
+  // contour du rectangle [-h, h] ; distance approchée (échelle de Chebyshev)
+  float s = max(abs(uv.x) / h.x, abs(uv.y) / h.y);
+  float d = abs(s - 1.0) * min(h.x, h.y);
+  return line(d, th, aa);
+}
+
+float segMask(vec2 p, vec2 a, vec2 b, float th, float aa){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return line(length(pa - ba * h), th, aa);
+}
+
+void main(){
+  float minRes = min(uRes.x, uRes.y);
+  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / minRes;   // x ±1.33, y ±1 en 4:3
+  float px = 2.0 / minRes;                              // taille d'un pixel en uv
+
+  float lum = 0.012;
+  float th = 1.5 * px;
+  float aa = 1.2 * px;
+
+  // cadres : 20 % (le plus lumineux) → 2 %
+  float f20 = frameMask(uv, vec2(1.3333, 1.0) * 0.80, th * 1.6, aa); lum = max(lum, f20 * 1.00);
+  float f12 = frameMask(uv, vec2(1.3333, 1.0) * 0.88, th * 1.2, aa); lum = max(lum, f12 * 0.80);
+  float f06 = frameMask(uv, vec2(1.3333, 1.0) * 0.94, th, aa);       lum = max(lum, f06 * 0.55);
+  float f02 = frameMask(uv, vec2(1.3333, 1.0) * 0.98, th, aa);       lum = max(lum, f02 * 0.32);
+
+  // cercle + croix
+  lum = max(lum, line(length(uv) - 0.65, th * 1.2, aa) * 0.9);
+  lum = max(lum, segMask(uv, vec2(-0.90, 0.0), vec2(0.90, 0.0), th, aa) * 0.8);
+  lum = max(lum, segMask(uv, vec2(0.0, -0.85), vec2(0.0, 0.85), th, aa) * 0.8);
+
+  // mire de gris : 8 pas de 0.1 à 1.0, centrés en bas (y de -0.90 à -0.78, x de -0.60 à +0.60)
+  if (uv.y < -0.78 && uv.y > -0.90 && uv.x > -0.60 && uv.x < 0.60){
+    float k = floor((uv.x + 0.60) / 0.15);
+    lum = (k + 0.5) / 8.0;
+  }
+
+  // repères d'orientation : triangle en haut (pointes vers le haut), carré en bas
+  if (uv.y > 0.90 - abs(uv.x) * 1.4 && uv.y < 0.985 && abs(uv.x) < 0.06) lum = 0.9;
+  if (abs(uv.x) < 0.05 && uv.y > -0.985 && uv.y < -0.915) lum = 0.9;
+
+  outColor = vec4(vec3(lum), 1.0);
+}
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
+  if (!gl) { document.getElementById('hud').textContent = 'WebGL2 indisponible'; return; }
+  const compile = (type, src) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src.trim()); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error('CRT-ART shader error: ' + gl.getShaderInfoLog(s)); throw new Error('shader'); }
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.linkProgram(prog); gl.useProgram(prog);
+
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a');
+  gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.max(1, Math.round(window.innerWidth * dpr));
+    const h = Math.max(1, Math.round(window.innerHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); }
+  }
+  window.addEventListener('resize', resize); resize();
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  console.log('CRT-ART renderer: ' + (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)));
+  const t0 = performance.now();
+  const frame = (now) => {
+    resize();
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, (now - t0) / 1000);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'h') document.getElementById('hud').style.display = document.getElementById('hud').style.display === 'none' ? '' : 'none';
+    else if (k === 'f') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(()=>{}); }
+    else if (k === 'q' || k === 'escape') { try { window.close(); } catch (_) {} }
+  });
+})();
+</script>
+</body>
+</html>

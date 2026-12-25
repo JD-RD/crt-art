@@ -13,6 +13,7 @@ Pièces d'art génératif WebGL2 **plein écran**, chacune dans un seul fichier 
 | `index.html` | **noel-crayon** — scène de Noël minimale : sapin en zigzag tracé d'un seul trait continu, étoile à 5 branches (pentagramme), ligne de sol, flocons ; mine de graphite sur papier blanc, le trait se dessine seul en ~6,5 s puis « boile » à 8 i/s (tremblement de main) | écran LCD 16:9 |
 | `noel-crt.html` | **noel-crt** — même dessin, calibré pour un CRT N&B : trait clair sur fond noir (craie), tout en luminance, cadré plein pot (marges ~40–58 px sur 640×480), trait ~2× plus épais, grain grossier, halo de phosphore, flocons plus gros et plus rares | TV CRT 4:3 via `tv.sh` |
 | `plasma.html` | plasma fbm + domain warp | démo de charge GPU |
+| `mire.html` | **mire de réglage TV** (statique, trait clair sur noir) : 4 cadres imbriqués à 2 / 6 / 12 / 20 % de marge, cercle r = 0.65 (aspect), croix au centre, barre de 8 niveaux de gris, repère triangle en haut / carré en bas | diagnostiquer sur le tube : surbalayage (cadres coupés) ou synchro (mire déchirée en diagonale) |
 
 ## Démarrage rapide
 
@@ -36,6 +37,7 @@ crt-art/
 ├── index.html          pièce noel-crayon (LCD 16:9)
 ├── noel-crt.html       variante CRT (luminance, 4:3, plein cadre)
 ├── plasma.html         démo plasma fbm
+├── mire.html           mire de réglage CRT (cadres de marge, cercle, niveaux de gris)
 ├── run.sh              lanceur Chromium plein écran (profil dédié ~/.cache/crt-art-chromium)
 ├── stop.sh             ferme la fenêtre (pkill sur le profil dédié)
 ├── tv.sh               sortie TV : détecte l'écran externe, règle le mode 4:3, --tv-only, --restore
@@ -119,6 +121,7 @@ onzep (MacBookAir5,1 : pas de port HDMI, sortie vidéo = Thunderbolt en mini-DP)
 | bande/zone bleue ou cyan qui apparaît là où il devrait y avoir du noir | écran bleu de la TV (perte de verrouillage) : régler **V-HOLD** / vérifier **NTSC** ; disparaît quand l'image accroche |
 | image qui tremble / lignes qui grésillent | le `boil` à 8 i/s + grain : réduire l'amplitude (0.011) ou `grain` si c'est gênant sur le tube |
 | `tv.sh` ne trouve aucune sortie | `DISPLAY=:0 xrandr --query` : `DP-1` doit passer `connected` quand l'adaptateur mini-DP est branché |
+| des traits du dessin manquent dans le **bas** du tube (étage inférieur, tronc) | lancer **`mire.html`** pour distinguer : cadres 2 %/6 % coupés en bas = **surbalayage** (tube qui coupe le bas du cadre) → réduire `SCALE` et remonter le dessin ; mire coupée par une **diagonale** = synchro verticale (V-HOLD, NTSC, 60 Hz) |
 
 ## Vérifié (onzep, Linux Mint 22.2, 2026-12-25)
 
@@ -126,6 +129,7 @@ onzep (MacBookAir5,1 : pas de port HDMI, sortie vidéo = Thunderbolt en mini-DP)
 - Plein écran 1366×768 confirmé par `xwininfo` (0,0 / 1366×768 / IsViewable) ; 59,9 fps stables.
 - Variante CRT testée dans le vrai mode 4:3 : eDP-1 passé en `640x480` (`xrandr`), plein écran, 59,9 fps, capture `ffmpeg -f x11grab -video_size 640x480`, puis `./tv.sh --restore`. Cadrage mesuré sur la capture : dessin de y=50 à y=439 (marges haut/bas 50/40 px), sol de x=58 à x=582 (marges ~58 px) — recentré et plein cadre.
 - Cadrage CRT v2 : la scène était centrée sur l'origine alors que sa boîte englobante va de −0.66 à +0.975 (centre +0.1575) → le bas de l'écran restait vide (~21 %) ; corrigé par `p.y += 0.1575` (attention au signe : `p = uv + 0.1575` déplace le dessin vers le bas) et `SCALE` 0.84 → 1.00 avec sol raccourci ±1.30 → ±1.08 (sinon les bouts du sol sortaient du cadre).
+- Mire `mire.html` vérifiée en 640×480 réel : cadres à ≈4 / 16 / 35 / 60 px des bords, cercle rond (Ø ~316 px), 8 pas de gris, repères haut/bas visibles — sert à distinguer surbalayage du tube et déchirure de synchro.
 - Simulation CRT (sous-échantillonnage 320×240 + flou, bloom, lignes de balayage, bruit) : sapin, étoile, sol lisibles ; flocons partiellement (les plus faibles se noient dans le bruit).
 - Pièges rencontrés : dalle éteinte (DPMS off) ⇒ Chromium throttle `requestAnimationFrame` à ~1 fps (mesurer uniquement écran allumé) ; `ffmpeg x11grab` incruste le pointeur sauf `-draw_mouse 0` ; `#static` nécessaire car `--virtual-time-budget` headless ne fait pas avancer `performance.now()`.
 - Pas d'accès SSH d'onzep vers `jd-mint` : pour l'y faire tourner, copier le dossier (clé USB, `dbup`) et lancer `./run.sh` — mêmes flags ; vérifier le renderer dans les logs.
