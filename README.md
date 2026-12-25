@@ -112,8 +112,11 @@ onzep (MacBookAir5,1 : pas de port HDMI, sortie vidéo = Thunderbolt en mini-DP)
 |---|---|
 | écran de neige, pas de dessin | TV pas sur l'entrée VIDEO, ou RCA jaune sur la mauvaise prise, ou convertisseur non alimenté |
 | image qui défile verticalement / ne tient pas | **V-HOLD** |
+| **déchirure diagonale** : moitié haute = image, moitié basse = bande grise/bleue ; sapin coupé en bas | verrouillage vertical : **V-HOLD** à l'arrière (tourner très lentement, par petits coups) ; vérifier que le curseur du boîtier est bien sur **NTSC** (PAL 50 Hz sur un téléviseur NTSC = défilement/déchirure) ; essayer **640×480** au lieu de 1024×768 |
 | image étirée ou bords mangés | **ZOOM** du boîtier, ou vérifier le mode envoyé (`--mode 640x480`) |
 | image nette mais trop sombre / trop pale | **BRIGHT**, **CONT.** sur la TV ; `lum` dans le shader (actuellement `ink * 0.92`, fond 0.010) |
+| fond blanc éblouissant, bande blanche horizontale, le dessin se perd | c'est le sketch LCD (`index.html`, papier blanc) qui est envoyé au tube : lancer **`noel-crt.html`** (inversé, luminance) et baisser **BRIGHT** |
+| bande/zone bleue ou cyan qui apparaît là où il devrait y avoir du noir | écran bleu de la TV (perte de verrouillage) : régler **V-HOLD** / vérifier **NTSC** ; disparaît quand l'image accroche |
 | image qui tremble / lignes qui grésillent | le `boil` à 8 i/s + grain : réduire l'amplitude (0.011) ou `grain` si c'est gênant sur le tube |
 | `tv.sh` ne trouve aucune sortie | `DISPLAY=:0 xrandr --query` : `DP-1` doit passer `connected` quand l'adaptateur mini-DP est branché |
 
@@ -125,6 +128,7 @@ onzep (MacBookAir5,1 : pas de port HDMI, sortie vidéo = Thunderbolt en mini-DP)
 - Simulation CRT (sous-échantillonnage 320×240 + flou, bloom, lignes de balayage, bruit) : sapin, étoile, sol lisibles ; flocons partiellement (les plus faibles se noient dans le bruit).
 - Pièges rencontrés : dalle éteinte (DPMS off) ⇒ Chromium throttle `requestAnimationFrame` à ~1 fps (mesurer uniquement écran allumé) ; `ffmpeg x11grab` incruste le pointeur sauf `-draw_mouse 0` ; `#static` nécessaire car `--virtual-time-budget` headless ne fait pas avancer `performance.now()`.
 - Pas d'accès SSH d'onzep vers `jd-mint` : pour l'y faire tourner, copier le dossier (clé USB, `dbup`) et lancer `./run.sh` — mêmes flags ; vérifier le renderer dans les logs.
+- **Premier câblage réel (jd-mint, 2026-12-25)** : MacBook Air 13" (Intel HD Graphics 5000, OpenGL 4.6), 75,3 fps à 1024×768 en **miroir** ; l'image arrive bien à la TV Curtis via le boîtier. Sur les photos : le sketch LCD (`index.html`, papier blanc) était affiché — fond trop lumineux sur le tube, et image déchirée en diagonale + bande grise (verrouillage vertical / PAL-NTSC / mode 1024×768). À corriger : `noel-crt.html`, 640×480, NTSC + V-HOLD. (Le 75 fps vient du miroir non vsync ; la TV ne verra que 60 Hz.)
 
 ## Notes
 
