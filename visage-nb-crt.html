@@ -5,388 +5,251 @@
 <title>visage-nb-crt</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
+  /* visage-nb-crt : adaptation fidèle du visage de référence (crop 101×83) —
+     fond bleu clair uni #aed8e6, deux grands yeux verticaux crème à contour
+     anthracite et large pupille sombre à gauche (croissant crème à droite),
+     sourcils arqués, nez en spirale à centre sombre.
+     Mouvements lents et continus (courbes lissées) calculés en JS et appliqués
+     en transform/opacity CSS toutes les 1/FPS s (défaut 10 i/s, #fps=15 max
+     pour plus de fluidité) : pas de CSS 60 Hz ni de rAF → CPU maîtrisé.
+     Géométrie : repère de référence (x, y) mis à l'échelle 3,6 dans la scène
+     640×480, yeux centrés en x=320, sourcils à y≈36, nez bas à ~y=305
+     (au-dessus du quart bas déformé du tube). */
+  :root{
+    --bg:#aed8e6;
+    --cream:#ecefe4;
+    --ink:#484f52;
+  }
   *{cursor:none}
   html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
-  canvas{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block}
-  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
-       color:#9a9a9a;opacity:.85;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+  #stage{
+    position:absolute;left:50%;top:50%;width:640px;height:480px;
+    transform-origin:50% 50%;transform:translate(-50%,-50%) scale(1);
+    background:var(--bg);overflow:hidden;
+  }
+  #hud{
+    position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:#6c8789;opacity:.9;pointer-events:none;white-space:pre;text-shadow:0 0 2px rgba(255,255,255,.35);
+  }
   body.hud-off #hud{display:none}
+
+  .face{
+    position:absolute;inset:0;transform-origin:320px 170px;will-change:transform;
+  }
+
+  /* ---- yeux : capsules verticales, contour anthracite épais, fond crème,
+     grande pupille sombre côté gauche (croissant crème à droite/bas) ---- */
+  .eye-slot{position:absolute;transform-origin:50% 50%}
+  .eye-l{left:201px;top:67px;width:86px;height:176px;transform:rotate(-1.2deg)}
+  .eye-r{left:355px;top:69px;width:82px;height:172px;transform:rotate(1.2deg)}
+  .eye{
+    position:absolute;inset:0;box-sizing:border-box;
+    border:9.5px solid var(--ink);background:var(--cream);
+    border-radius:50% / 25%;
+    transform-origin:50% 50%;will-change:transform;
+  }
+  .pupil{
+    position:absolute;left:-5px;top:3%;width:72%;height:90%;
+    background:var(--ink);border-radius:50% / 46%;will-change:transform;
+  }
+  .lid{
+    position:absolute;left:-2%;right:-2%;top:50%;height:20px;margin-top:-10px;
+    border-radius:50%;background:var(--ink);opacity:0;transform:scaleX(.7);
+    will-change:opacity,transform;
+  }
+  .eye-r .pupil{margin-left:0}
+
+  /* ---- sourcils : arcs épais (Bézier SVG) ---- */
+  .brow{
+    position:absolute;top:36px;height:30px;transform-origin:50% 100%;will-change:transform;
+  }
+  .brow-l{left:201px;width:86px}
+  .brow-r{left:356px;width:80px}
+  .brow img{display:block;width:100%;height:100%;pointer-events:none;-webkit-user-drag:none}
+
+  /* ---- nez en spirale : boucle anthracite + centre sombre ---- */
+  .nose{
+    position:absolute;left:255px;top:228px;width:110px;height:90px;overflow:visible;
+    transform-origin:38% 48%;will-change:transform;
+  }
 </style>
 </head>
 <body class="hud-off">
+<div id="stage" aria-hidden="true">
+  <div class="face">
+    <div class="brow brow-l">
+      <img alt="" draggable="false" src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2086%2030'%3E%3Cpath%20d='M7%2022%20Q43%20-14%2079%2022'%20fill='none'%20stroke='%23484f52'%20stroke-width='10.5'%20stroke-linecap='round'/%3E%3C/svg%3E">
+    </div>
+    <div class="brow brow-r">
+      <img alt="" draggable="false" src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2080%2030'%3E%3Cpath%20d='M6%2022%20Q40%20-14%2074%2022'%20fill='none'%20stroke='%23484f52'%20stroke-width='10.5'%20stroke-linecap='round'/%3E%3C/svg%3E">
+    </div>
+
+    <div class="eye-slot eye-l">
+      <div class="eye"><div class="pupil"></div></div>
+      <div class="lid"></div>
+    </div>
+    <div class="eye-slot eye-r">
+      <div class="eye"><div class="pupil"></div></div>
+      <div class="lid"></div>
+    </div>
+
+    <img class="nose" alt="" draggable="false" src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20110%2090'%3E%3Cpath%20d='M96%2025%20C88%2014%2070%206%2048%207%20C26%208%209%2024%209%2045%20C9%2064%2024%2080%2045%2080%20C59%2080%2068%2072%2067%2061'%20fill='none'%20stroke='%23484f52'%20stroke-width='10'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Cellipse%20cx='43'%20cy='43'%20rx='19'%20ry='19.5'%20fill='%23484f52'/%3E%3C/svg%3E">
+  </div>
+</div>
 <div id="hud"></div>
 
-<script src="vendor/p5.min.js"></script>
 <script>
-// visage-nb-crt : LE VISAGE SEUL, noir et blanc pur, style cartoon d'après la 2e image de référence
-// (sourcils asymétriques, œil droit plissé, nez bulbeux, grand sourire à grosses dents, rictus
-// suffisant) — tracé en p5.js / Canvas 2D, sur fond noir, dans la zone saine du tube (au-dessus
-// du quart bas défaillant). Animations déterministes : clignements, clin d'œil, regards,
-// sourcils, sourire, rebond du visage ; 6 i/s par défaut (#fps=8 possible), boucle setTimeout
-// (pas de rAF 60 Hz) : Canvas 2D coûte plus cher au CPU que WebGL sur ce portable.
-
+// visage-nb-crt — aucune dépendance (HTML + CSS + SVG).
+// Le JS anime en transform/opacity à cadence douce, avec des fonctions continues
+// (sinus + interpolation lissée entre poses tenues) : mouvement fluide, jamais
+// de saut. #t= fige un instant (captures), #fps= règle la cadence (défaut 10).
 const HASH = location.hash;
 const mT = /(?:^|[#&])t=([0-9.]+)/.exec(HASH);
 const T_FREEZE = mT ? parseFloat(mT[1]) : null;
 const mFps = /fps=([0-9]+)/.exec(HASH);
-const FRAME_MS = 1000 / (mFps ? Math.max(1, parseInt(mFps[1], 10)) : 6);
+const FPS = mFps ? Math.max(1, Math.min(30, parseInt(mFps[1], 10))) : 10;
 const DEBUG = HASH.includes('debug');
 
-let T0 = 0, lastHud = 0, drawCount = 0, fpsShown = 0, lastDbgPose = '', lastDbgBlink = false;
+const $ = (s) => document.querySelector(s);
+const stage = $('#stage');
+const face = $('.face');
+const browL = $('.brow-l'), browR = $('.brow-r');
+const eyeL = $('.eye-l .eye'), eyeR = $('.eye-r .eye');
+const lidL = $('.eye-l .lid'), lidR = $('.eye-r .lid');
+const pupL = $('.eye-l .pupil'), pupR = $('.eye-r .pupil');
+const nose = $('.nose');
 
-const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-const easeIO = (u) => { u = clamp(u, 0, 1); return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; };
-const h1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const TAU = Math.PI * 2;
+const clamp01 = (u) => u < 0 ? 0 : u > 1 ? 1 : u;
+const smooth = (u) => { u = clamp01(u); return u * u * (3 - 2 * u); };
+const cyc = (t, p) => ((t % p) + p) % p;
 
-// ---- poses (déterministes) : suffisant de base, regards, clin d'œil, grand sourire, rire... ----
-const EMOTES = [
-  { name: 'suffisant', dur: [0.8, 1.3], closedL: 0, closedR: 0, squint: 0.50, gx: 10, gy: -6, browL: 0, browR: 8, grin: 0.82, tilt: -0.030, bob: 0 },
-  { name: 'gauche',    dur: [0.7, 1.1], closedL: 0, closedR: 0, squint: 0.44, gx: -16, gy: -3, browL: 3, browR: 10, grin: 0.80, tilt: -0.038, bob: 0 },
-  { name: 'droite',    dur: [0.7, 1.0], closedL: 0, closedR: 0, squint: 0.62, gx: 18, gy: -1, browL: 8, browR: 2, grin: 0.79, tilt: -0.015, bob: 0 },
-  { name: 'haut',      dur: [0.6, 0.9], closedL: 0, closedR: 0, squint: 0.40, gx: 4, gy: -12, browL: 10, browR: 12, grin: 0.84, tilt: -0.022, bob: 0 },
-  { name: 'clin',      dur: [0.55, 0.85], closedL: 0, closedR: 1, squint: 0.46, gx: 8, gy: -4, browL: 0, browR: 16, grin: 1.0, tilt: 0.004, bob: -2 },
-  { name: 'grandSourire', dur: [0.6, 0.95], closedL: 0, closedR: 0, squint: 0.24, gx: 0, gy: -4, browL: 10, browR: 10, grin: 1.0, tilt: -0.012, bob: 0 },
-  { name: 'suffisant2', dur: [0.8, 1.2], closedL: 0, closedR: 0, squint: 0.82, gx: 18, gy: 0, browL: 0, browR: 15, grin: 0.72, tilt: -0.035, bob: 0 },
-  { name: 'rire',      dur: [0.55, 0.9], closedL: 1, closedR: 1, squint: 0.38, gx: 0, gy: 0, browL: 8, browR: 8, grin: 0.98, tilt: 0.0, bob: -2 },
-  { name: 'oeilFerme', dur: [0.7, 1.0], closedL: 1, closedR: 0, squint: 0.38, gx: 6, gy: -2, browL: 4, browR: 12, grin: 0.9, tilt: -0.020, bob: 0 },
-];
-const poseKeys = [Object.assign({ t: 0 }, EMOTES[0])];
-let poseNext = 1.1, poseIdx = 0, deck = [], deckCycle = -1;
-
-// chaque cycle de 9 poses mélange toutes les émotions (donc clin d'œil, rire,
-// grand sourire... reviennent à coup sûr, ordre déterministe)
-function emoteFor(i) {
-  const cyc = Math.floor(i / EMOTES.length);
-  if (cyc !== deckCycle) {
-    const idx = EMOTES.map((_, k) => k);
-    for (let a = idx.length - 1; a > 0; a--) {
-      const b = Math.floor(h1(cyc * 9.7 + a * 3.11 + 1.3) * (a + 1));
-      [idx[a], idx[b]] = [idx[b], idx[a]];
+// interpolation périodique entre paliers tenus (valeur → tenue → valeur…), lissée
+function keyed(t, period, keys){
+  t = cyc(t, period);
+  for (let i = 0; i < keys.length - 1; i++){
+    const a = keys[i], b = keys[i + 1];
+    if (t >= a[0] && t <= b[0]){
+      return a[1] + (b[1] - a[1]) * smooth((t - a[0]) / (b[0] - a[0]));
     }
-    // le tout premier clin d'œil arrive tôt : on le place en tête du 1er cycle s'il est plus loin
-    if (cyc === 0) {
-      const k = idx.indexOf(4);
-      if (k > 2) { idx.splice(k, 1); idx.splice(2, 0, 4); }
-    }
-    deck = idx; deckCycle = cyc;
   }
-  return EMOTES[deck[i % EMOTES.length]];
+  return keys[keys.length - 1][1];
 }
 
-function ensurePoses(until) {
-  while (poseNext < until) {
-    const i = poseIdx++;
-    const e = emoteFor(i);
-    poseKeys.push({
-      t: poseNext, name: e.name, closedL: e.closedL, closedR: e.closedR, squint: e.squint,
-      gx: e.gx, gy: e.gy, browL: e.browL, browR: e.browR, grin: e.grin, tilt: e.tilt, bob: e.bob
-    });
-    poseNext += e.dur[0] + (e.dur[1] - e.dur[0]) * h1(i * 2.71 + 7.7);
-  }
+// ---- regards : longues tenues + glissements de 2–3 s (période 16 s) ----
+const GAZE_X = [[0,0],[2.4,0],[5.0,19],[7.8,19],[10.0,-2],[11.5,-2],[14.0,0],[16,0]];
+const GAZE_Y = [[0,0],[2.4,0],[5.0,-3.5],[7.8,-3.5],[10.0,4.5],[11.5,4.5],[14.0,0],[16,0]];
+// sourcils : lèvent doucement avec le regard à droite, se relâchent ensuite
+const BROW_L = [[0,0],[2.6,0],[5.2,-5.5],[7.6,-5.5],[9.8,-1],[11.6,1.2],[14.2,0],[16,0]];
+const BROW_R = [[0,0],[2.8,0],[5.4,-5.0],[7.6,-5.0],[9.6,-0.6],[11.8,1.0],[14.4,0],[16,0]];
+
+// ---- clignement doux (un battement lent par cycle de 8,8 s, ~0,7 s) ----
+function pulse(u, c, w){
+  const d = Math.abs(u - c);
+  return d >= w ? 0 : 0.5 * (1 + Math.cos(Math.PI * d / w));
 }
-function poseAt(t) {
-  ensurePoses(t + 1);
-  let i = poseKeys.length - 1;
-  while (i > 0 && poseKeys[i].t > t) i--;
-  const cur = poseKeys[i], prev = poseKeys[Math.max(0, i - 1)];
-  const k = i === 0 ? 1 : easeIO(clamp((t - cur.t) / 0.13, 0, 1));
-  const mix = (a, b) => a + (b - a) * k;
-  return {
-    name: k >= 0.5 ? cur.name : prev.name,
-    closedL: mix(prev.closedL, cur.closedL), closedR: mix(prev.closedR, cur.closedR),
-    squint: mix(prev.squint, cur.squint),
-    gx: mix(prev.gx, cur.gx), gy: mix(prev.gy, cur.gy),
-    browL: mix(prev.browL, cur.browL), browR: mix(prev.browR, cur.browR),
-    grin: mix(prev.grin, cur.grin), tilt: mix(prev.tilt, cur.tilt), bob: mix(prev.bob, cur.bob)
+function blinkAmt(t){
+  const u = cyc(t, 8.8);
+  return pulse(u, 7.55, 0.35);
+}
+
+function renderAt(t){
+  // flottement lent du visage (périodes 11 s / 8,9 s, amplitudes ~2 px)
+  const a = TAU * t / 11.0;
+  const tx = 1.6 * Math.sin(a + 0.4);
+  const ty = -1.0 + 2.2 * Math.sin(TAU * t / 8.9 + 1.1);
+  const rot = 0.42 * Math.sin(a + 2.0) + 0.12 * Math.sin(TAU * t / 17.0 + 0.3);
+  face.style.transform = 'translate(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px) rotate(' + rot.toFixed(3) + 'deg)';
+
+  // pupilles : même regard, léger retard de l'œil droit
+  const gx = keyed(t, 16, GAZE_X), gy = keyed(t, 16, GAZE_Y);
+  const gxr = keyed(t - 0.10, 16, GAZE_X), gyr = keyed(t - 0.10, 16, GAZE_Y);
+  pupL.style.transform = 'translate(' + gx.toFixed(2) + 'px,' + gy.toFixed(2) + 'px)';
+  pupR.style.transform = 'translate(' + gxr.toFixed(2) + 'px,' + gyr.toFixed(2) + 'px)';
+
+  // sourcils : montée lente + légère rotation d'ouverture, droit retardé
+  const bl = keyed(t, 16, BROW_L), br = keyed(t - 0.16, 16, BROW_R);
+  browL.style.transform = 'translateY(' + bl.toFixed(2) + 'px) rotate(' + (-1 + bl * 0.30).toFixed(2) + 'deg)';
+  browR.style.transform = 'translateY(' + br.toFixed(2) + 'px) rotate(' + (1.5 - br * 0.22).toFixed(2) + 'deg)';
+
+  // clignement (les deux yeux ensemble, paupière noire par-dessus)
+  const bL = blinkAmt(t), bR = bL;
+  const lidOf = (b) => {
+    const op = smooth((b - 0.25) / 0.55);
+    return [op, 0.7 + 0.3 * smooth((b - 0.4) / 0.6)];
   };
+  eyeL.style.transform = 'scaleY(' + (1 - 0.93 * bL).toFixed(3) + ')';
+  eyeR.style.transform = 'scaleY(' + (1 - 0.93 * bR).toFixed(3) + ')';
+  const [opL, sxL] = lidOf(bL), [opR, sxR] = lidOf(bR);
+  lidL.style.opacity = opL.toFixed(3);
+  lidL.style.transform = 'scaleX(' + sxL.toFixed(3) + ')';
+  lidR.style.opacity = opR.toFixed(3);
+  lidR.style.transform = 'scaleX(' + sxR.toFixed(3) + ')';
+
+  // nez : petit balancement / respiration très lent
+  const nx = 0.9 * Math.sin(TAU * t / 7.4 + 0.5);
+  const ny = 1.6 * Math.sin(TAU * t / 9.2 + 1.0);
+  const nr = 1.0 * Math.sin(TAU * t / 9.6 + 1.3);
+  const ns = 1 + 0.012 * Math.sin(TAU * t / 6.8 + 0.2);
+  nose.style.transform = 'translate(' + nx.toFixed(2) + 'px,' + ny.toFixed(2) + 'px) rotate(' + nr.toFixed(2) + 'deg) scale(' + ns.toFixed(4) + ')';
 }
 
-// ---- clignements rapides (0,21–0,26 s, un clignement toutes les ~2,4–4,6 s) ----
-const blinks = [];
-let blinkNext = 2.2, blinkIdx = 0;
-function ensureBlinks(until) {
-  while (blinkNext < until || blinks.length === 0) {
-    const i = blinkIdx++;
-    const dur = 0.21 + 0.05 * h1(i * 3.7 + 2.0);
-    blinks.push({ s: blinkNext, e: blinkNext + dur });
-    blinkNext += 2.4 + 2.2 * h1(i * 1.93 + 5.1);
-  }
-}
-function blinkValue(t) {
-  ensureBlinks(t + 1);
-  for (let i = blinks.length - 1; i >= 0; i--) {
-    const b = blinks[i];
-    if (b.s > t) continue;
-    if (t <= b.e) return 1;
-    if (b.e < t) break;
-  }
-  return 0;
+function fitStage(){
+  const s = Math.min(window.innerWidth / 640, window.innerHeight / 480);
+  stage.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+  return s;
 }
 
-// ---------------- rendu p5.js ----------------
-function setup() {
-  pixelDensity(1);
-  createCanvas(640, 480);   // résolution du tube : le CSS agrandit à l'écran (barres noires 16:9)
-  noLoop();
-  fitCss();
-  T0 = performance.now();
-  lastHud = T0;
-  console.log('CRT-ART renderer: p5.js ' + p5.VERSION + ' (Canvas 2D)');
-  console.log('CRT-ART screen: canvas 640x480, fenêtre ' + windowWidth + 'x' + windowHeight + ' dpr=' + (window.devicePixelRatio || 1));
-  tick();
-}
-function fitCss() {
-  const cv = document.querySelector('canvas');
-  if (!cv) return;
-  const sc = Math.min(window.innerWidth / 640, window.innerHeight / 480);
-  cv.style.width = (640 * sc) + 'px';
-  cv.style.height = (480 * sc) + 'px';
-}
-function windowResized() { fitCss(); }
+const hud = $('#hud');
+let t0 = performance.now(), frames = 0, lastHud = 0, fpsShown = 0;
 
-function tick() {
-  const a = performance.now();
-  redraw();
-  const dt = performance.now() - a;
-  const wait = T_FREEZE !== null ? 250 : Math.max(0, FRAME_MS - dt);
-  setTimeout(tick, wait);
-}
-
-function draw() {
-  const t = T_FREEZE !== null ? T_FREEZE : (performance.now() - T0) / 1000;
-  background(0);
-
-  const p = poseAt(t);
-  const blinkOn = blinkValue(t) === 1 && p.closedL < 0.5 && p.closedR < 0.5;
-  const closedL = p.closedL > 0.5 || blinkOn;
-  const closedR = p.closedR > 0.5 || blinkOn;
-
-  const bob = p.bob + 4.0 * Math.sin(t * 2.4) + 1.5 * Math.sin(t * 5.3);
-  const tilt = p.tilt + 0.012 * Math.sin(t * 1.7 + 0.4);
-  const breath = 1.0 + 0.007 * Math.sin(t * 3.1);
-  const gazeX = p.gx + 2.5 * Math.sin(t * 0.9);
-  const gazeY = p.gy + 1.8 * Math.sin(t * 0.7 + 1.2);
-  const browL = p.browL + 1.5 * Math.sin(t * 1.3 + 0.2);
-  const browR = p.browR + 1.5 * Math.sin(t * 1.1 + 1.4);
-  const squintR = clamp(p.squint + 0.06 * Math.sin(t * 1.9), 0.05, 0.95);
-  const grin = clamp(p.grin + 0.035 * Math.sin(t * 2.2 + 0.6), 0.55, 1.0);
-
-  if (DEBUG) {
-    if (p.name !== lastDbgPose) {
-      lastDbgPose = p.name;
-      console.log('CRT-ART t=' + t.toFixed(2) + ' pose=' + p.name +
-        ' closed=' + (closedL ? 'L' : '-') + (closedR ? 'R' : '-') + ' grin=' + grin.toFixed(2));
-    }
-    if (blinkOn !== lastDbgBlink) {
-      lastDbgBlink = blinkOn;
-      if (blinkOn) console.log('CRT-ART t=' + t.toFixed(2) + ' blink=1');
-    }
-  }
-
-  // repère du visage (coordonnées locales relatives au centre du visage)
-  push();
-  translate(320, 204 + bob);
-  rotate(tilt);
-  scale(breath);
-  const ctx = drawingContext;
-
-  drawBrows(ctx, browL, browR);
-  drawEye(ctx, -98, -44, 58, 68, { closed: closedL, gx: gazeX, gy: gazeY, pr: 31, side: -1 });
-  drawEye(ctx, 100, -42, 53, 52, { closed: closedR, gx: gazeX, gy: gazeY, pr: 27, side: 1, hood: squintR });
-  drawNose(ctx, 2, 20 + 1.5 * Math.sin(t * 2.4 + 0.6), 1.0);
-  drawMouth(ctx, grin);
-
-  pop();
-  pop();
-
-  // HUD discret (caché par défaut, touche h)
-  drawCount++;
+function tick(){
   const now = performance.now();
-  if (now - lastHud >= 1000) {
-    fpsShown = drawCount * 1000 / (now - lastHud);
-    drawCount = 0; lastHud = now;
-    document.getElementById('hud').textContent =
-      fpsShown.toFixed(1) + '/' + (1000 / FRAME_MS).toFixed(0) + ' i/s  ' +
-      'visage-nb  p5.js ' + p5.VERSION + ' Canvas 2D\n' +
+  const t = T_FREEZE !== null ? T_FREEZE : (now - t0) / 1000;
+  renderAt(t);
+  frames++;
+  if (now - lastHud >= 1000){
+    fpsShown = frames * 1000 / (now - lastHud);
+    frames = 0; lastHud = now;
+    const s = Math.min(window.innerWidth / 640, window.innerHeight / 480);
+    hud.textContent =
+      'visage-nb  ' + fpsShown.toFixed(1) + '/' + FPS + ' i/s  CSS/SVG (transforms)\n' +
+      'scène 640x480 ×' + s.toFixed(2) + '\n' +
       'h hud   f plein écran   q quitter';
-    if (DEBUG) console.log('CRT-ART fps=' + fpsShown.toFixed(2));
+    if (DEBUG) console.log('CRT-ART fps=' + fpsShown.toFixed(2) + ' at ' + window.innerWidth + 'x' + window.innerHeight);
+  }
+  if (T_FREEZE === null){
+    const wait = Math.max(0, 1000 / FPS - (performance.now() - now));
+    setTimeout(tick, wait);
   }
 }
 
-// ---- yeux ----
-function drawEye(ctx, cx, cy, rx, ry, o) {
-  ctx.save();
-  if (o.closed) {
-    // œil fermé : arc blanc épais (∩ joyeux / clin d'œil)
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 10;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(cx - rx * 0.95, cy + 8);
-    ctx.bezierCurveTo(cx - rx * 0.55, cy - ry * 0.62, cx + rx * 0.55, cy - ry * 0.62, cx + rx * 0.95, cy + 8);
-    ctx.stroke();
-    ctx.restore();
-    return;
-  }
-
-  // blanc de l'œil, pupille et reflets (toujours contenus dans l'ellipse : pas de clip)
-  ctx.save();
-  ctx.fillStyle = '#fff';
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const px = cx + o.gx, py = cy + o.gy, pr = o.pr;
-  ctx.fillStyle = '#000';
-  ctx.beginPath();
-  ctx.arc(px, py, pr, 0, Math.PI * 2);
-  ctx.fill();
-
-  // reflets blancs
-  ctx.fillStyle = '#fff';
-  const g1x = px + (o.side > 0 ? -pr * 0.30 : -pr * 0.34);
-  const g1y = py + (o.side > 0 ? pr * 0.14 : -pr * 0.38);
-  const g1r = o.side > 0 ? pr * 0.28 : pr * 0.33;
-  ctx.beginPath();
-  ctx.arc(g1x, g1y, g1r, 0, Math.PI * 2);
-  ctx.fill();
-  const g2x = px + (o.side > 0 ? pr * 0.30 : pr * 0.34);
-  const g2y = py + (o.side > 0 ? pr * 0.10 : pr * 0.36);
-  const g2r = pr * 0.15;
-  ctx.beginPath();
-  ctx.arc(g2x, g2y, g2r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  // paupière supérieure noire (plissement de l'œil droit)
-  if (o.hood && o.hood > 0.01) {
-    const f = clamp(0.72 * o.hood, 0, 0.72);
-    const yCut = cy - ry + 2 * ry * f;
-    ctx.save();
-    ctx.fillStyle = '#000';
-    ctx.beginPath();
-    ctx.moveTo(cx - rx * 1.35, cy - ry - 6);
-    ctx.lineTo(cx + rx * 1.35, cy - ry - 6);
-    ctx.lineTo(cx + rx * 1.35, yCut - 3);
-    ctx.quadraticCurveTo(cx, yCut + 9, cx - rx * 1.35, yCut - 3);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
+const s0 = fitStage();
+renderAt(T_FREEZE !== null ? T_FREEZE : 0);
+if (DEBUG){
+  console.log('CRT-ART renderer: HTML/CSS/SVG (transforms, ' + FPS + ' i/s, setTimeout)');
+  console.log('CRT-ART screen: scène 640x480, fenêtre ' + window.innerWidth + 'x' + window.innerHeight +
+    ' dpr=' + (window.devicePixelRatio || 1) + ', scale=' + s0.toFixed(3));
+  if (T_FREEZE !== null) console.log('CRT-ART frozen t=' + T_FREEZE);
+}
+lastHud = performance.now();
+if (T_FREEZE === null) setTimeout(tick, 0);
+else {
+  const s = fitStage();
+  hud.textContent = 'visage-nb  gelé t=' + T_FREEZE + '  CSS/SVG (transforms)\n' +
+    'scène 640x480 ×' + s.toFixed(2) + '\nh hud   f plein écran   q quitter';
 }
 
-// ---- sourcils ----
-function drawBrows(ctx, browL, browR) {
-  ctx.save();
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 13;
-  ctx.lineCap = 'round';
-  // gauche : court, haut, bien arqué
-  ctx.beginPath();
-  ctx.moveTo(-160, -122 - browL);
-  ctx.bezierCurveTo(-114, -152 - browL, -62, -148 - browL, -26, -114 - browL);
-  ctx.stroke();
-  // droit : plus long, plus bas, incliné vers l'extérieur (air suffisant)
-  ctx.beginPath();
-  ctx.moveTo(20, -106 - browR);
-  ctx.bezierCurveTo(72, -132 - browR, 126, -136 - browR, 174, -118 - browR);
-  ctx.stroke();
-  ctx.restore();
-}
-
-// ---- nez bulbeux : blob noir cerclé de blanc + reflet ----
-function drawNose(ctx, x, y, sc) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(-0.10);
-  ctx.scale(sc, sc);
-  ctx.beginPath();
-  ctx.moveTo(-24, 4);
-  ctx.bezierCurveTo(-28, -15, -14, -27, 4, -23);
-  ctx.bezierCurveTo(22, -22, 34, -6, 29, 12);
-  ctx.bezierCurveTo(23, 30, 4, 35, -14, 27);
-  ctx.bezierCurveTo(-22, 22, -27, 15, -24, 4);
-  ctx.closePath();
-  ctx.fillStyle = '#000';
-  ctx.fill();
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 8;
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-  // reflet blanc sur le dessus du nez
-  ctx.beginPath();
-  ctx.moveTo(-12, -10);
-  ctx.quadraticCurveTo(-5, -18, 4, -16);
-  ctx.lineWidth = 5;
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#fff';
-  ctx.stroke();
-  ctx.restore();
-}
-
-// ---- bouche : grand sourire ouvert, gros dentier blanc, contour blanc ----
-function drawMouth(ctx, g) {
-  const xL = -190, yL = 40, xR = 192, yR = 32;   // coin droit plus haut = rictus
-  const yb = 72 + 54 * g;                        // bas du sourire au centre
-  const B = (8 * yb - 72) / 6;                   // contrôle des courbes du bas
-
-  const mouthPath = () => {
-    ctx.beginPath();
-    ctx.moveTo(xL, yL);
-    ctx.bezierCurveTo(-95, 78, 95, 74, xR, yR);
-    ctx.bezierCurveTo(110, B, -110, B, xL, yL);
-    ctx.closePath();
-  };
-
-  ctx.save();
-  mouthPath();
-  ctx.fillStyle = '#000';
-  ctx.fill();
-
-  // dents : 4 grosses dents blanches, détachées du contour par un liseré noir
-  ctx.save();
-  // zone intérieure : lèvre haute rentrée pour laisser un liseré noir net
-  ctx.beginPath();
-  ctx.moveTo(xL + 26, yL + 16);
-  ctx.bezierCurveTo(-85, 88, 85, 84, xR - 26, yR + 16);
-  ctx.bezierCurveTo(105, B - 14, -105, B - 14, xL + 26, yL + 16);
-  ctx.closePath();
-  ctx.clip();
-  const n = 4, x0 = -150, x1 = 150, gap = 12;
-  const tw = (x1 - x0 - (n - 1) * gap) / n;
-  const base = 59 + 54 * g;
-  const offs = [0, 3, 1, -2];
-  for (let i = 0; i < n; i++) {
-    const tx = x0 + i * (tw + gap);
-    const tb = base + offs[i];
-    const top = -30;
-    ctx.beginPath();
-    ctx.roundRect(tx, top, tw, tb - top, 16);
-    ctx.fillStyle = '#fff';
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // contour des lèvres
-  mouthPath();
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 7.5;
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-  ctx.restore();
-}
-
-// ---- clavier ----
-function keyPressed() {
-  const k = key.toLowerCase();
+window.addEventListener('resize', fitStage);
+document.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
   if (k === 'h') document.body.classList.toggle('hud-off');
   else if (k === 'f') {
-    const el = document.documentElement;
     if (document.fullscreenElement) document.exitFullscreen();
-    else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+    else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
   }
-  else if (k === 'q' || keyCode === ESCAPE) { try { window.close(); } catch (e) {} }
-}
+  else if (k === 'q' || k === 'escape') { try { window.close(); } catch (err) {} }
+});
 </script>
 </body>
 </html>
