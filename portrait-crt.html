@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>portrait-crt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{cursor:none}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+       color:#9a9a9a;opacity:.85;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+  body.hud-off #hud{display:none}
+</style>
+</head>
+<body class="hud-off">
+<canvas id="c"></canvas>
+<div id="hud"></div>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 a;
+void main(){ gl_Position = vec4(a, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+
+uniform vec2  uRes;    // framebuffer en pixels
+uniform float uTime;   // secondes
+uniform float uOpen;   // ouverture des yeux (0 fermés, 1 ouverts)
+uniform vec2  uGaze;   // décalage des iris (unités visage)
+uniform float uSmile;  // coins des lèvres levés
+uniform float uMouthY; // hauteur de la bouche
+uniform float uBrowL;  // levée sourcil gauche
+uniform float uBrowR;  // levée sourcil droit
+out vec4 outColor;
+
+// ---- portrait-crt : portrait glam au trait de craie sur le tube (TV Curtis 5" N&B, NTSC, 4:3) ----
+// Inspiré des portraits éditoriaux : crâne rasé court, maquillage des yeux spectaculaire
+// (ailes claires + paillettes), lèvres pleines entrouvertes, épaules nues, boucles d'oreilles,
+// bokeh nocturne derrière. Luminance seule, trait clair sur noir, boil 8 i/s, grain grossier.
+// Tout le sujet est contenu au-dessus de y = -0.48 (le quart bas du tube est défaillant).
+
+float hash(vec2 p){
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float sdSeg(vec2 p, vec2 a, vec2 b){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+// courbe y = ym + k*(x/hw)^2 sur |x| <= hw (coins levés si k > 0)
+float curveDist(vec2 p, float cx, float hw, float ym, float k){
+  float dx = p.x - cx;
+  float xc = clamp(dx, -hw, hw);
+  float u = xc / hw;
+  float yc = ym + k * u * u;
+  float sl = 2.0 * k * u / hw;
+  float dv = (p.y - yc) * inversesqrt(1.0 + sl * sl);
+  return length(vec2(dx - xc, dv));
+}
+vec2 rot2(vec2 v, float a){
+  float c = cos(a), s = sin(a);
+  return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+// contour d'ellipse (distance radiale approchée, stable et régulière)
+float ovalOutline(vec2 p, vec2 c, vec2 r){
+  vec2 d = p - c;
+  vec2 q = d / r;
+  float k = length(q);
+  if (k < 1e-4) return min(r.x, r.y);
+  return abs(k - 1.0) * length(d) / k;
+}
+// anneau elliptique quasi circulaire (oreilles, boucles)
+float ringEllipse(vec2 p, vec2 c, float rx, float ry){
+  vec2 q = (p - c) / vec2(rx, ry);
+  return abs(length(q) - 1.0) * min(rx, ry);
+}
+// masque doux d'ellipse pleine (fards, reflets)
+float ellipseMask(vec2 p, vec2 c, vec2 r){
+  vec2 q = (p - c) / r;
+  return (length(q) - 1.0) * min(r.x, r.y);
+}
+
+const vec2  HEAD_C = vec2(0.0, 0.31);
+const vec2  HEAD_R = vec2(0.415, 0.555);
+const vec2  EYE_L  = vec2(-0.21, 0.345);
+const vec2  EYE_R  = vec2( 0.21, 0.345);
+const float EA     = 0.105;   // demi-largeur de l'œil
+
+// fard à paupières « aile » : patch au-dessus de la paupière + pointe externe + smudge
+float wingDist(vec2 q, vec2 ec, float sgn){
+  vec2 e = q - ec;
+  vec2 o = vec2(e.x * sgn, e.y);            // ox > 0 vers l'extérieur du visage
+  vec2 a = rot2(o - vec2(0.012, 0.055), -0.18);
+  float dA  = (length(a / vec2(0.132, 0.036)) - 1.0) * 0.036;
+  float dB1 = sdSeg(o, vec2(0.080, 0.056), vec2(0.195, 0.092)) - 0.020;
+  float dB2 = sdSeg(o, vec2(0.185, 0.088), vec2(0.285, 0.120)) - 0.009;
+  vec2 l = rot2(o - vec2(0.045, -0.030), 0.14);
+  float dC  = (length(l / vec2(0.080, 0.024)) - 1.0) * 0.024;
+  return min(dA, min(min(dB1, dB2), dC));
+}
+// iris : anneau clair autour d'une pupille noire, coupé par l'ouverture des paupières
+float irisCov(vec2 q, vec2 ec, vec2 yTopBot){
+  vec2 e = q - ec;
+  vec2 ic = e - uGaze;
+  float r = length(ic);
+  float ring = smoothstep(0.006, -0.006, r - 0.030) * (1.0 - smoothstep(0.005, -0.005, r - 0.0115));
+  float u = clamp(e.x / EA, -1.0, 1.0);
+  float top = yTopBot.x - yTopBot.x * u * u;
+  float bot = -yTopBot.y + yTopBot.y * u * u;
+  float sOpen = max(max(e.y - top, bot - e.y), abs(e.x) - EA);
+  return ring * smoothstep(0.009, -0.009, sOpen);
+}
+// trait d'eyeliner : prolonge la paupière supérieure en aile nette vers l'extérieur
+float flickDist(vec2 q, vec2 ec, float sgn){
+  vec2 e = q - ec;
+  float d = sdSeg(e, vec2(sgn * (EA - 0.010), 0.000), vec2(sgn * (EA + 0.050), 0.030));
+  d = min(d, sdSeg(e, vec2(sgn * (EA + 0.050), 0.030), vec2(sgn * (EA + 0.095), 0.080)));
+  return d;
+}
+// disque de bokeh flou, qui dérive et scintille doucement
+float bokehDisc(vec2 p, vec2 c, float r, float seed, float t, float bright){
+  vec2 cc = c + 0.014 * vec2(sin(t * 0.09 + seed * 3.1), cos(t * 0.07 + seed * 5.3));
+  float d = length(p - cc) - r;
+  float disc = smoothstep(0.030, -0.032, d);
+  float tw = 0.74 + 0.26 * sin(t * 0.55 + seed * 17.0);
+  return disc * bright * tw;
+}
+
+void main(){
+  float minRes = min(uRes.x, uRes.y);
+  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / minRes;
+  float t = uTime;
+
+  // tremblement de main (boil 8 i/s), même mécanique que les autres pièces
+  float tb = floor(t * 8.0) / 8.0;
+  vec2 wob = vec2(noise(uv * 1.6 + vec2(0.0, tb * 0.7)),
+                  noise(uv * 1.6 + vec2(5.3, 2.1 - tb * 0.5))) - 0.5;
+  vec2 p = uv + wob * 0.010 + 0.0016 * vec2(sin(tb * 0.29), cos(tb * 0.23));
+
+  // léger balancement de la tête autour de la base du cou
+  float ang = 0.014 * sin(t * 0.37 + 0.5);
+  float bob = 0.005 * sin(t * 0.53 + 1.0) + 0.003 * sin(t * 0.29);
+  vec2 piv = p - vec2(0.0, -0.28);
+  float ca = cos(ang), sa = sin(ang);
+  vec2 q = vec2(ca * piv.x + sa * piv.y, -sa * piv.x + ca * piv.y) + vec2(0.0, -0.28);
+  q += vec2(0.004 * sin(t * 0.23), bob);
+
+  // ---------- paupières / ouverture des yeux ----------
+  float yTop = 0.010 + 0.062 * uOpen;
+  float yBot = 0.005 + 0.040 * uOpen;
+  float lowerVis = smoothstep(0.15, 0.45, uOpen);
+
+  // ---------- traits (3 épaisseurs) ----------
+  float dThick = 1e9, dNorm = 1e9, dThin = 1e9, dLower = 1e9;
+
+  // crâne / visage (ovale)
+  dNorm = min(dNorm, ovalOutline(q, HEAD_C, HEAD_R));
+
+  // oreilles (arcs extérieurs seulement) + une boucle d'oreille ronde par côté
+  {
+    float dEarR = ringEllipse(q, vec2(0.438, 0.265), 0.052, 0.080);
+    float dEarL = ringEllipse(q, vec2(-0.438, 0.265), 0.052, 0.080);
+    dNorm = min(dNorm, dEarR * step(0.392, q.x) + 1e9 * step(q.x, 0.392));
+    dNorm = min(dNorm, dEarL * step(q.x, -0.392) + 1e9 * step(-0.392, q.x));
+    dThin = min(dThin, ringEllipse(q, vec2(0.490, 0.105), 0.040, 0.040));
+    dThin = min(dThin, ringEllipse(q, vec2(-0.490, 0.105), 0.040, 0.040));
+  }
+
+  // sourcils fins, un peu au-dessus du fard
+  dThin = min(dThin, curveDist(q, -0.21, 0.140, 0.505 + uBrowL, -0.030));
+  dThin = min(dThin, curveDist(q,  0.21, 0.140, 0.505 + uBrowR, -0.030));
+
+  // paupières : supérieure épaisse (toujours), inférieure fine (œil ouvert) + aile d'eyeliner
+  {
+    float upL = curveDist(q, EYE_L.x, EA, EYE_L.y + yTop, -yTop);
+    float upR = curveDist(q, EYE_R.x, EA, EYE_R.y + yTop, -yTop);
+    dThick = min(dThick, min(upL, upR));
+    float loL = curveDist(q, EYE_L.x, EA, EYE_L.y - yBot, yBot);
+    float loR = curveDist(q, EYE_R.x, EA, EYE_R.y - yBot, yBot);
+    dLower = min(dLower, min(loL, loR));
+    dThick = min(dThick, min(flickDist(q, EYE_L, -1.0), flickDist(q, EYE_R, 1.0)));
+  }
+
+  // nez : arête en deux segments doux + petit crochet de pointe (pas de narines séparées)
+  dThin = min(dThin, sdSeg(q, vec2(0.026, 0.285), vec2(0.010, 0.195)));
+  dThin = min(dThin, sdSeg(q, vec2(0.010, 0.195), vec2(-0.018, 0.100)));
+  dThin = min(dThin, sdSeg(q, vec2(-0.018, 0.100), vec2(0.050, 0.084)));
+
+  // lèvres : forme remplie plus bas, coins légèrement asymétriques (lippe) et fente sombre
+  float lipX = q.x / 0.148;
+  float uxm = clamp(lipX, -1.0, 1.0);
+  float lipTilt = 0.005 * clamp(lipX, -1.0, 1.0);
+  float yTopLip = uMouthY + 0.048 - (0.048 - uSmile) * uxm * uxm + lipTilt;
+  float yPart   = uMouthY + uSmile * uxm * uxm + lipTilt;
+  float yBotLip = uMouthY - 0.066 + (0.066 + uSmile) * uxm * uxm + lipTilt;
+  // reflet sur la lèvre inférieure
+  dThin = min(dThin, curveDist(q, 0.0, 0.072, uMouthY - 0.036, 0.016));
+
+  // cou + trapèzes + épaules nues + clavicules
+  dNorm = min(dNorm, sdSeg(q, vec2(-0.185, -0.170), vec2(-0.195, -0.290)));
+  dNorm = min(dNorm, sdSeg(q, vec2(-0.195, -0.290), vec2(-0.245, -0.338)));
+  dNorm = min(dNorm, sdSeg(q, vec2(-0.245, -0.338), vec2(-0.520, -0.392)));
+  dNorm = min(dNorm, sdSeg(q, vec2(-0.520, -0.392), vec2(-0.900, -0.452)));
+  dNorm = min(dNorm, sdSeg(q, vec2( 0.185, -0.170), vec2( 0.195, -0.290)));
+  dNorm = min(dNorm, sdSeg(q, vec2( 0.195, -0.290), vec2( 0.245, -0.338)));
+  dNorm = min(dNorm, sdSeg(q, vec2( 0.245, -0.338), vec2( 0.520, -0.392)));
+  dNorm = min(dNorm, sdSeg(q, vec2( 0.520, -0.392), vec2( 0.900, -0.452)));
+  dThin = min(dThin, curveDist(q, -0.205, 0.140, -0.350, -0.014));
+  dThin = min(dThin, curveDist(q,  0.205, 0.140, -0.350, -0.014));
+
+  // ---------- craie : épaisseur, couverture ----------
+  float press = 0.78 + 0.44 * noise(q * 7.0 + 13.0);
+  float w = 0.0150 * press + 0.0016 * (noise(q * 70.0) - 0.5);
+  float aaT = max(fwidth(dThick), 1e-5) * 1.1;
+  float aaN = max(fwidth(dNorm),  1e-5) * 1.1;
+  float aaF = max(fwidth(dThin),  1e-5) * 1.1;
+  float aaL = max(fwidth(dLower), 1e-5) * 1.1;
+  float covThick = 1.0 - smoothstep(w * 1.15 - aaT, w * 1.15 + aaT, dThick);
+  float covNorm  = 1.0 - smoothstep(w - aaN, w + aaN, dNorm);
+  float covThin  = 1.0 - smoothstep(w * 0.72 - aaF, w * 0.72 + aaF, dThin);
+  float covLower = (1.0 - smoothstep(w * 0.72 - aaL, w * 0.72 + aaL, dLower)) * lowerVis;
+  float covMain  = max(max(covThick, covNorm), max(covThin, covLower));
+  float dAll = min(min(dThick, dNorm), min(dThin, dLower));
+
+  // iris
+  vec2 topbot = vec2(yTop, yBot);
+  float irisVis = smoothstep(0.22, 0.55, uOpen);
+  float covIris = max(irisCov(q, EYE_L, topbot), irisCov(q, EYE_R, topbot)) * irisVis;
+
+  // ---------- fards à paupières (ailes claires + paillettes) ----------
+  float dWing = min(wingDist(q, EYE_L, -1.0), wingDist(q, EYE_R, 1.0));
+  float covShadow = smoothstep(0.012, -0.012, dWing);
+  float glitter = smoothstep(0.894, 0.955, noise(q * 52.0 + 3.0)) * covShadow;
+
+  // ---------- cheveux rasés : pointillé régulier et aéré sur le crâne ----------
+  vec2 hq = (q - HEAD_C) / HEAD_R;
+  float hk = length(hq);
+  float insideHead = smoothstep(1.015, 0.985, hk);
+  float hx = q.x / 0.40;
+  float hairline = 0.595 + 0.060 * hx * hx;
+  float hairBand = smoothstep(hairline - 0.015, hairline + 0.030, q.y);
+  vec2 hg = q * 22.0;                       // pas ~0,045 unité (~11 px sur 640×480)
+  vec2 hid = floor(hg);
+  vec2 hfr = fract(hg) - 0.5;
+  vec2 hoff = (vec2(hash(hid + 2.3), hash(hid + 5.7)) - 0.5) * 0.34;
+  float hrad = 0.16 + 0.06 * hash(hid + 9.1);
+  float hdot = smoothstep(0.05, -0.05, length(hfr - hoff) - hrad);
+  float hdens = smoothstep(0.0, 0.10, q.y - hairline);
+  float hkeep = step(mix(0.55, 0.15, hdens), hash(hid + 1.7));
+  float covHair = insideHead * hairBand * hdot * hkeep;
+
+  // ---------- lèvres : masque de remplissage + fente sombre ----------
+  float dLip = max(max(q.y - yTopLip, yBotLip - q.y), abs(q.x) - 0.148);
+  float covLip = smoothstep(0.006, -0.006, dLip);
+  float covGap = smoothstep(0.014, 0.003, abs(q.y - yPart)) * smoothstep(0.152, 0.134, abs(q.x));
+  float lowerLip = smoothstep(0.015, -0.020, q.y - yPart);
+
+  // ---------- bokeh d'arrière-plan ----------
+  float bokeh = 0.0;
+  bokeh = max(bokeh, bokehDisc(p, vec2(-0.98, 0.55), 0.160, 1.0, t, 0.55));
+  bokeh = max(bokeh, bokehDisc(p, vec2(-1.13, 0.10), 0.100, 2.0, t, 0.38));
+  bokeh = max(bokeh, bokehDisc(p, vec2(-0.86, -0.18), 0.120, 3.0, t, 0.34));
+  bokeh = max(bokeh, bokehDisc(p, vec2(-0.74, 0.82), 0.075, 4.0, t, 0.36));
+  bokeh = max(bokeh, bokehDisc(p, vec2( 0.92, 0.60), 0.170, 5.0, t, 0.55));
+  bokeh = max(bokeh, bokehDisc(p, vec2( 1.12, 0.16), 0.115, 6.0, t, 0.42));
+  bokeh = max(bokeh, bokehDisc(p, vec2( 0.83, -0.14), 0.095, 7.0, t, 0.34));
+  bokeh = max(bokeh, bokehDisc(p, vec2( 0.70, 0.84), 0.070, 8.0, t, 0.34));
+  bokeh = max(bokeh, bokehDisc(p, vec2(-0.36, 0.90), 0.055, 9.0, t, 0.28));
+  bokeh = max(bokeh, bokehDisc(p, vec2( 1.02, -0.34), 0.090, 10.0, t, 0.30));
+
+  // silhouette du sujet (tête + cou + épaules) : masque le bokeh derrière
+  float dSubj = min(
+    (length((q - vec2(0.0, 0.30)) / vec2(0.44, 0.58)) - 1.0) * 0.50,
+    min(sdSeg(q, vec2(0.0, -0.12), vec2(0.0, -0.36)) - 0.20,
+        (length((q - vec2(0.0, -0.66)) / vec2(0.99, 0.35)) - 1.0) * 0.34)
+  );
+  bokeh *= smoothstep(-0.03, 0.05, dSubj);
+
+  // ---------- matière / luminance ----------
+  float grain  = 0.60 + 0.40 * smoothstep(0.28, 0.72, noise(q * 95.0));
+  float grainB = 0.78 + 0.22 * smoothstep(0.28, 0.72, noise(p * 80.0 + 21.0));
+
+  float halo = (1.0 - smoothstep(w * 0.6, w * 5.0, dAll)) * 0.22;
+  float inkLine = covMain * grain + halo * (0.45 + 0.55 * grain);
+  float inkIris = covIris * grain;
+  float inkShadow = covShadow * (0.72 + 0.28 * noise(q * 70.0 + 4.0)) * 0.55;
+  float inkGlitter = glitter * (0.75 + 0.25 * grain);
+  float inkHair = covHair * (0.55 + 0.45 * grain) * 0.42;
+  float inkLip = covLip * (0.80 + 0.20 * grain) * mix(0.42, 0.56, lowerLip) * (1.0 - 0.90 * covGap);
+
+  float lum = 0.010 + 0.008 * noise(uv * 3.0 + 9.0);
+  lum = max(lum, bokeh * grainB * 0.70);
+  lum = max(lum, inkShadow);
+  lum = max(lum, inkHair);
+  lum = max(lum, inkLip);
+  lum = max(lum, inkGlitter * 0.80);
+  lum = max(lum, inkIris * 0.90);
+  lum = max(lum, clamp(inkLine, 0.0, 1.0) * 0.92);
+
+  outColor = vec4(vec3(lum), 1.0);
+}
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const hud = document.getElementById('hud');
+  const gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'high-performance'
+  });
+  if (!gl) { hud.textContent = 'WebGL2 indisponible'; console.error('CRT-ART no webgl2'); return; }
+
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src.trim());
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const msg = gl.getShaderInfoLog(s);
+      console.error('CRT-ART shader error: ' + msg);
+      hud.textContent = 'shader: ' + msg;
+      throw new Error(msg);
+    }
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const msg = gl.getProgramInfoLog(prog);
+    console.error('CRT-ART link error: ' + msg);
+    hud.textContent = 'link: ' + msg;
+    return;
+  }
+  gl.useProgram(prog);
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes    = gl.getUniformLocation(prog, 'uRes');
+  const uTime   = gl.getUniformLocation(prog, 'uTime');
+  const uOpen   = gl.getUniformLocation(prog, 'uOpen');
+  const uGaze   = gl.getUniformLocation(prog, 'uGaze');
+  const uSmile  = gl.getUniformLocation(prog, 'uSmile');
+  const uMouthY = gl.getUniformLocation(prog, 'uMouthY');
+  const uBrowL  = gl.getUniformLocation(prog, 'uBrowL');
+  const uBrowR  = gl.getUniformLocation(prog, 'uBrowR');
+
+  const SCALES = [1.0, 0.75, 0.5, 0.35];
+  const hashScale = /scale=([0-9.]+)/.exec(location.hash);
+  let scaleIdx = hashScale ? Math.max(0, SCALES.indexOf(parseFloat(hashScale[1]))) : 0;
+  const hashFps = /fps=([0-9]+)/.exec(location.hash);
+  const FRAME_MS = 1000 / (hashFps ? Math.max(1, parseInt(hashFps[1], 10)) : 8);
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const s = SCALES[scaleIdx];
+    const w = Math.max(1, Math.round(window.innerWidth  * dpr * s));
+    const h = Math.max(1, Math.round(window.innerHeight * dpr * s));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // #t=12.5 fige l'animation à cet instant (captures, réglage)
+  const mT = /(?:^|[#&])t=([0-9.]+)/.exec(location.hash);
+  const T_FREEZE = mT ? parseFloat(mT[1]) : null;
+  const t0 = performance.now();
+
+  // --- poses (déterministes en fonction de t) : [open, gx, gy, smile, brow] ---
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const easeIO = (u) => { u = clamp(u, 0, 1); return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; };
+  const h1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+  const POSES = [
+    // [open, gaze x, gaze y, smile, brow lift] — codes des portraits : yeux fermés, regard latéral, caméra, paupières basses
+    [0.00,  0.000,  0.000, 0.030, 0.004],  // yeux fermés, sourire retenu
+    [0.95,  0.000,  0.004, 0.022, 0.004],  // regard caméra
+    [0.90, -0.058,  0.000, 0.024, 0.009],  // regard à gauche
+    [0.90,  0.058,  0.000, 0.024, 0.009],  // regard à droite
+    [0.85,  0.000, -0.018, 0.020, 0.002],  // regard vers le bas
+    [0.42,  0.000,  0.000, 0.030, 0.006],  // paupières mi-baissées
+    [0.00,  0.000,  0.000, 0.038, 0.007],  // yeux fermés + sourire plus marqué
+    [0.92, -0.054,  0.012, 0.022, 0.006],  // côté gauche, légèrement haut
+    [0.92,  0.054,  0.012, 0.022, 0.006],  // côté droit, légèrement haut
+  ];
+  const poseKeys = [{ t: 0, open: 0.95, gx: 0.0, gy: 0.004, smile: 0.022, brow: 0.004 }];
+  let poseNext = 1.5, poseIdx = 0;
+
+  function ensurePoses(until) {
+    while (poseNext < until) {
+      const i = poseIdx++;
+      const pz = POSES[Math.min(POSES.length - 1, Math.floor(h1(i * 4.3 + 1.1) * POSES.length))];
+      poseKeys.push({ t: poseNext, open: pz[0], gx: pz[1], gy: pz[2], smile: pz[3], brow: pz[4] });
+      const hold = pz[0] < 0.05
+        ? 1.3 + 1.5 * h1(i * 2.71 + 7.7)     // poses yeux fermés : un peu plus longues
+        : 1.0 + 1.8 * h1(i * 2.71 + 7.7);
+      poseNext += hold;
+    }
+  }
+  function poseAt(t) {
+    ensurePoses(t + 1);
+    let i = poseKeys.length - 1;
+    while (i > 0 && poseKeys[i].t > t) i--;
+    const cur = poseKeys[i];
+    const prev = poseKeys[Math.max(0, i - 1)];
+    const TRANS = 0.34;
+    const e = i === 0 ? 1 : easeIO(clamp((t - cur.t) / TRANS, 0, 1));
+    return {
+      open:  prev.open  + (cur.open  - prev.open)  * e,
+      gx:    prev.gx    + (cur.gx    - prev.gx)    * e,
+      gy:    prev.gy    + (cur.gy    - prev.gy)    * e,
+      smile: prev.smile + (cur.smile - prev.smile) * e,
+      brow:  prev.brow  + (cur.brow  - prev.brow)  * e,
+    };
+  }
+
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  console.log('CRT-ART renderer: ' + renderer);
+  console.log('CRT-ART screen: ' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + (window.devicePixelRatio || 1));
+
+  let frames = 0, lastReport = performance.now(), fps = 0, lastLog = 0;
+
+  function frame() {
+    const now = performance.now();
+    resize();
+    const t = T_FREEZE !== null ? T_FREEZE : (now - t0) / 1000;
+
+    const pose = poseAt(t);
+    const up = clamp(pose.gy / 0.016, 0, 1);
+    const sway = 0.5 * Math.sin(t * 0.41 + 1.3) + 0.5 * Math.sin(t * 0.27 + 3.1);
+    const browL = 0.004 + pose.brow + 0.006 * sway + 0.010 * up;
+    const browR = 0.006 + pose.brow - 0.006 * sway + 0.004 + 0.010 * up;
+    const smile = pose.smile + 0.003 * Math.sin(t * 0.33 + 0.8);
+    const mouthY = -0.075 + 0.004 * Math.sin(t * 0.52);
+    if (location.hash.includes('debug')) {
+      console.log('CRT-ART t=' + t.toFixed(2) + ' open=' + pose.open.toFixed(2) +
+        ' gaze=' + pose.gx.toFixed(3) + ',' + pose.gy.toFixed(3) + ' smile=' + smile.toFixed(3));
+    }
+
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, t);
+    gl.uniform1f(uOpen, pose.open);
+    gl.uniform2f(uGaze, pose.gx, pose.gy);
+    gl.uniform1f(uSmile, smile);
+    gl.uniform1f(uMouthY, mouthY);
+    gl.uniform1f(uBrowL, browL);
+    gl.uniform1f(uBrowR, browR);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    frames++;
+    const dt = now - lastReport;
+    if (dt >= 1000) {
+      fps = frames * 1000 / dt;
+      frames = 0; lastReport = now;
+      hud.textContent =
+        fps.toFixed(1) + '/' + (1000 / FRAME_MS).toFixed(0) + ' fps  ' + canvas.width + 'x' + canvas.height + '  scale ' + SCALES[scaleIdx] + '\n' +
+        renderer + '\n' +
+        'h hud  r scale  f fullscreen  q quit';
+      if (now - lastLog > 3000) {
+        lastLog = now;
+        console.log('CRT-ART fps: ' + fps.toFixed(1) + ' at ' + canvas.width + 'x' + canvas.height + ' (' + renderer + ')');
+      }
+    }
+    const wait = T_FREEZE !== null ? 250 : Math.max(0, FRAME_MS - (performance.now() - now));
+    setTimeout(frame, wait);
+  }
+  setTimeout(frame, 0);
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'h') document.body.classList.toggle('hud-off');
+    else if (k === 'r') scaleIdx = (scaleIdx + 1) % SCALES.length;
+    else if (k === 'f') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    }
+    else if (k === 'q' || k === 'escape') { try { window.close(); } catch (_) {} }
+  });
+})();
+</script>
+</body>
+</html>

@@ -12,8 +12,18 @@ Pièces d'art génératif WebGL2 **plein écran**, chacune dans un seul fichier 
 |---|---|---|
 | `index.html` | **noel-crayon** — scène de Noël minimale : sapin en zigzag tracé d'un seul trait continu, étoile à 5 branches (pentagramme), ligne de sol, flocons ; mine de graphite sur papier blanc, le trait se dessine seul en ~6,5 s puis « boile » à 8 i/s (tremblement de main) | écran LCD 16:9 |
 | `noel-crt.html` | **noel-crt** — même dessin, calibré pour un CRT N&B : trait clair sur fond noir (craie), tout en luminance, cadré plein pot (marges ~40–58 px sur 640×480), trait ~2× plus épais, grain grossier, halo de phosphore, flocons plus gros et plus rares | TV CRT 4:3 via `tv.sh` |
+| `visage-crt.html` | **visage-crt** — visage au trait de craie sur noir, sans contour de tête (le boîtier sert de tête) : yeux en anneaux + pupilles mobiles, sourcils, nez, bouche courbe ; clignements, regard en saccades, sourcils/sourire lents ; 8 i/s, luminance seule, cadré au-dessus du quart bas défaillant du tube | TV CRT 4:3 via `tv.sh` |
+| `portrait-crt.html` | **portrait-crt** — portrait glam au trait de craie sur noir, d'après les portraits éditoriaux (yeux très maquillés) : crâne rasé pointillé, yeux en amande avec fard « aile » clair + paillettes + eyeliner, sourcils fins, lèvres pleines, épaules nues + clavicules, boucles d'oreilles, bokeh flou derrière ; poses déterministes (yeux fermés longs, regards latéraux, caméra, paupières basses), 8 i/s, luminance seule, sujet au-dessus du quart bas défaillant | TV CRT 4:3 via `tv.sh` |
 | `plasma.html` | plasma fbm + domain warp | démo de charge GPU |
 | `mire.html` | **mire de réglage TV** (statique, trait clair sur noir) : 4 cadres imbriqués à 2 / 6 / 12 / 20 % de marge, cercle r = 0.65 (aspect), croix au centre, barre de 8 niveaux de gris, repère triangle en haut / carré en bas | diagnostiquer sur le tube : surbalayage (cadres coupés) ou synchro (mire déchirée en diagonale) |
+
+| visage-crt (640×480) | 4 états (ouvert / gauche / fermé / bas-gauche) |
+|---|---|
+| ![visage-crt](docs/screenshots/visage-crt-640x480.png) | ![visage-crt phases](docs/screenshots/visage-crt-phases.png) |
+
+| portrait-crt (640×480) | 4 poses (caméra / fermé / droite / gauche) |
+|---|---|
+| ![portrait-crt](docs/screenshots/portrait-crt-640x480.png) | ![portrait-crt poses](docs/screenshots/portrait-crt-phases.png) |
 
 ## Démarrage rapide
 
@@ -47,12 +57,14 @@ Prérequis : Chromium (testé 159) avec accéléré matériel via `--use-angle=g
 crt-art/
 ├── index.html          pièce noel-crayon (LCD 16:9)
 ├── noel-crt.html       variante CRT (luminance, 4:3, plein cadre)
+├── visage-crt.html     visage animé au trait pour le tube (luminance, 4:3)
+├── portrait-crt.html   portrait glam au trait (yeux maquillés, bokeh) pour le tube
 ├── plasma.html         démo plasma fbm
 ├── mire.html           mire de réglage CRT (cadres de marge, cercle, niveaux de gris)
 ├── run.sh              lanceur Chromium plein écran (profil dédié ~/.cache/crt-art-chromium)
 ├── stop.sh             ferme la fenêtre (pkill sur le profil dédié)
 ├── tv.sh               sortie TV : détecte l'écran externe, règle le mode 4:3, --tv-only, --restore
-├── docs/screenshots/   captures de référence (LCD, 640×480 réel, simulation tube)
+├── docs/screenshots/   captures de référence (LCD, 640×480 réel, simulation tube, visage + portrait + planches 4 états)
 └── README.md
 ```
 
@@ -84,6 +96,25 @@ crt-art/
 | flocons | seuil 0.86, rayons 0.011–0.024 | seuil 0.90, rayons 0.034–0.068 |
 | halo | 14 % | 22 % (« phosphore ») |
 | HUD | visible | caché au départ (`h`) |
+
+### visage-crt : le visage
+- **Géométrie** (coordonnées normalisées par le petit côté, comme les autres pièces) : yeux = anneaux elliptiques (`rx 0.215`, `ry 0.195`) centrés à `(±0.48, 0.18)` ; pupilles = disques pleins `r 0.062` décalés par `uGaze` ; sourcils = courbes `y = ym + k·(x/hw)²` à `y≈0.555` ; nez = deux segments ; bouche = courbe sourire à `y≈-0.34`, demi-largeur `0.34`. Aucun contour de tête : le boîtier Curtis fait la tête.
+- **Visage dans la zone saine** : contenu dans `y ∈ [-0.37, +0.62]` → marges ~21 % sur les côtés, 19 % en haut et **32 % en bas** : tout reste au-dessus du quart bas du tube (y < -0.5), là où la barre d'hum déforme l'image de la TV Curtis.
+- **Animation en JS, déterministe en fonction de `t`** (mêmes enchaînements à chaque lancement ; `#t=7.0` fige l'instant) : clignements 0,20–0,25 s tirés toutes les 2,6–5,8 s avec double clignement occasionnel ; regard en saccades (cible toutes ~1,1–3,3 s, déplacement 0,17 s, positions centre / gauche / droite / haut / diagonales / bas) ; sourcils levés quand le regard monte + balancement lent asymétrique ; sourire qui oscille lentement ~0,017–0,056 ; bouche qui respire de ±0,005.
+- **Clignement franc** : `uBlink` est binaire (0/1) et le shader choisit le champ de distance correspondant (anneau ouvert ou courbe de paupière fermée) — pas de mélange de SDF, donc pas de trait brouillé à mi-course. Durée > 1/8 s → au moins une frame fermée à 8 i/s.
+- **Matière** : même craie que `noel-crt` — pression variable (`noise(p*7)`), grain grossier 1 octave (`noise(p*95)`), halo de phosphore 22 %, boil 8 i/s par bruit figé. Fond quasi noir + léger bruit, tout en luminance (`vec4(vec3(lum),1)`).
+- **Clés / hash** : `h` HUD (caché au départ), `r` échelle, `f` plein écran, `q` quitter ; `#fps=24`, `#scale=0.5`, `#t=12.5` (fige le temps), `#debug` (trace `t`, `blink`, `gaze` dans la console, préfixe `CRT-ART`).
+- **CPU** : même budget que `noel-crt` — mesuré sur onzep écran allumé à 1366×768, 8 i/s : **12,2 %** CPU (noel-crt 12,4 % dans la même mesure), GPU à 350 MHz l'essentiel du temps. `#fps=` reste la soupape de fluidité, `r` celle de résolution.
+
+### portrait-crt : le portrait
+- **Inspiration** : les portraits éditoriaux fournis par JD (gros plan, crâne rasé ou cheveux très courts, maquillage des yeux spectaculaire vert/glitter, lèvres pleines, épaules nues, boucles d'oreilles, bokeh nocturne). Sur le tube N&B, le vert ne peut pas sortir en couleur : il devient un **fard clair en aile** autour des yeux + quelques **paillettes** (points clairs), et le bokeh des **disques flous** en arrière-plan.
+- **Géométrie du sujet** (repère normalisé `uv`, puis `q` = repère visage avec léger balancement autour du cou) : tête = ovale `(0, 0.31)`, rayons `(0.415, 0.555)` ; yeux à `(±0.21, 0.345)`, demi-largeur `0.105`, paupières = courbes `y = ym + k·u²` dont l'ouverture varie avec `uOpen` (`yTop = 0.010 + 0.062·uOpen`, `yBot = 0.005 + 0.040·uOpen`), paupière inférieure masquée quand l'œil se ferme ; iris = anneau clair `r 0.030↔0.0115` découpé par l'ouverture, décalé par `uGaze` ; fard en aile = ellipse sur la paupière + capsule effilée vers la tempe + smudge inférieur ; sourcils = courbes fines à `y≈0.505` ; nez = arête en 2 segments + crochet de pointe ; lèvres = lentille remplie (`demi-largeur 0.148`) barrée d'une fente sombre, reflet sur la lèvre inférieure, légère inclinaison (lippe) ; oreilles en arcs + une boucle ronde `r 0.040` par côté ; cou/trapèzes/épaules nues en segments (`±0.90, -0.452` au plus bas) + clavicules fines.
+- **Crâne rasé** : pointillé régulier en grille `q*22` (points jitterés ~4–5 px) limité au capuchon au-dessus de la ligne de cheveux `0.595 + 0.06·(x/0.40)²`, densité croissante vers le sommet.
+- **Bokeh** : 10 disques doux définis à la main autour de la tête (tailles 0.055–0.17), dérive lente + scintillement sinusoïdal, masqués derrière la silhouette du sujet (tête + cou + épaules) et atténués (×0.70) pour rester un décor.
+- **Animation déterministe** (9 poses tirées par `h1`, tenue 1,0–2,8 s, transition 0,34 s en easeInOut) : regard caméra, yeux fermés + sourire retenu (poses longues 1,3–2,8 s, comme sur les photos), regards latéraux `gx ±0.054–0.058`, regard bas, paupières mi-baissées (`uOpen 0.42`) ; la tête balance très légèrement (rotation ±0.014 rad autour de `(0,-0.28)`, bob ±0.005) ; sourcils et sourire varient lentement, la bouche respire de ±0.004.
+- **Cadrage sûr** : sujet mesuré sur les captures 640×480 à `x 99–539`, `y 28–356` → marges ~15 % sur les côtés, 6 % en haut, 26 % sous les épaules ; tout reste au-dessus de `y = 360` (début du quart bas défaillant du tube).
+- **Clés / hash** : `h` HUD (caché), `r` échelle, `f` plein écran, `q` quitter ; `#fps=24`, `#scale=0.5`, `#t=9.0` (fige le temps), `#debug` (trace `t`, `open`, `gaze`, `smile` dans la console, préfixe `CRT-ART`).
+- **CPU** : **10,2 %** mesuré sur onzep écran allumé à 1366×768, 8 i/s (même mesure : visage-crt 12,2 %, noel-crt 12,4 %), GPU à 350 MHz le plus souvent.
 
 ### Perf (HD Graphics 4000, Ivy Bridge)
 - Version SDF à tableaux (`SEG[24]` lus dynamiquement dans une boucle) : **36 fps**. Réécrite en 24 appels `cutSeg` déroulés + bruits à 1–2 octaves : **59,9 fps**. Sur i965/Mesa, l'indexation dynamique d'un tableau `const` dans une boucle coûte cher.
@@ -149,6 +180,8 @@ onzep (MacBookAir5,1 : pas de port HDMI, sortie vidéo = Thunderbolt en mini-DP)
 
 ## Vérifié (onzep, Linux Mint 22.2, 2026-12-25)
 
+- **portrait-crt** : rendu WebGL2 accéléré (`ANGLE ... HD Graphics 4000`, OpenGL 4.2), 8,0 i/s à 1366×768 ; poses et transitions confirmées en live via `#debug` (caméra → côté droit → côté gauche → fermé 2,5 s → côté gauche → bas → fermé) ; 4 poses capturées et relues (caméra, yeux fermés sourire retenu, regards droite/gauche — le regard latéral est net sur les gros plans des yeux) ; cadrage mesuré 640×480 : x 99–539, y 28–356, tout au-dessus du quart bas ; CPU 10,2 % (8 i/s, 1366×768, écran allumé), GPU 350 MHz la plupart du temps. **Pas encore passé sur la TV Curtis.**
+- **visage-crt** : rendu WebGL2 accéléré (`ANGLE ... HD Graphics 4000`, OpenGL 4.2), 8,0 i/s à 1366×768 ; capture live 12 s : clignements confirmés aux frames fermées (`#debug` : t=1,63/1,76, 5,38/5,51, 9,01, 9,51, 13,88/14,01), saccades du regard mesurées sur les captures (±17 à ±25 px sur 640×480), 4 états (ouvert / gauche / fermé / bas-gauche) relus lisibles sur la planche `visage-crt-phases.png` ; cadrage mesuré sur les captures 640×480 (rendu live 1366×768 recadré au centre 4:3 puis réduit 0,625) : x 141–496, y 92–327 (soit marges 21 % / 19 % haut / 32 % bas), tout au-dessus du quart bas. CPU 12,2 % (8 i/s, 1366×768, écran allumé) ; GPU 350 MHz la plupart du temps. Profil `#debug` et `#t=` ajoutés pour les captures. **Pas encore passé sur la TV Curtis** (à voir au prochain câblage : le visage devrait éviter la zone déformée en bas).
 - Chromium 159 en `--app=file://… --start-fullscreen` + `--use-angle=gl --ignore-gpu-blocklist` → `ANGLE (Intel, Mesa Intel(R) HD Graphics 4000 (IVB GT2), OpenGL 4.2)`. Sans `--use-angle=gl`, le rendu retombe sur SwiftShader (logiciel).
 - Plein écran 1366×768 confirmé par `xwininfo` (0,0 / 1366×768 / IsViewable) ; 59,9 fps stables.
 - Variante CRT testée dans le vrai mode 4:3 : eDP-1 passé en `640x480` (`xrandr`), plein écran, 59,9 fps, capture `ffmpeg -f x11grab -video_size 640x480`, puis `./tv.sh --restore`. Cadrage mesuré sur la capture : dessin de y=50 à y=439 (marges haut/bas 50/40 px), sol de x=58 à x=582 (marges ~58 px) — recentré et plein cadre.

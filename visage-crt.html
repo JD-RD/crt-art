@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>visage-crt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{cursor:none}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+       color:#9a9a9a;opacity:.85;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+  body.hud-off #hud{display:none}
+</style>
+</head>
+<body class="hud-off">
+<canvas id="c"></canvas>
+<div id="hud"></div>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 a;
+void main(){ gl_Position = vec4(a, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+
+uniform vec2  uRes;    // framebuffer en pixels
+uniform float uTime;   // secondes
+uniform float uBlink;  // 0 = yeux ouverts, 1 = yeux fermés (clignement d'une frame)
+uniform vec2  uGaze;   // décalage des pupilles (unités du visage)
+uniform float uBrowL;  // levée sourcil gauche
+uniform float uBrowR;  // levée sourcil droit
+uniform float uSmile;  // courbure de la bouche (coins levés)
+uniform float uMouthY; // hauteur de la bouche
+out vec4 outColor;
+
+// ---- visage-crt : visage à la craie sur le tube (TV Curtis 5" N&B, NTSC, 4:3) ----
+// Trait clair sur fond noir (luminance seule), boil 8 i/s, grain grossier,
+// halo de phosphore. Le boîtier de la TV sert de tête : pas de contour de tête.
+// Visage contenu au-dessus de y = -0.42 (le quart bas du tube est défaillant :
+// barre d'hum / foldover), marges ~20 % sur les côtés.
+
+float hash(vec2 p){
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float sdSeg(vec2 p, vec2 a, vec2 b){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+
+// trait courbe y = ym + k*(x/hw)^2 sur |x| <= hw (coins levés si k > 0)
+float curveDist(vec2 p, float cx, float hw, float ym, float k){
+  float dx = p.x - cx;
+  float xc = clamp(dx, -hw, hw);
+  float u = xc / hw;
+  float yc = ym + k * u * u;
+  float sl = 2.0 * k * u / hw;
+  float dv = (p.y - yc) * inversesqrt(1.0 + sl * sl);
+  return length(vec2(dx - xc, dv));
+}
+
+// anneau elliptique (approximation d'ellipse quasi-circulaire : rx ≈ ry)
+float ringEllipse(vec2 p, vec2 c, float rx, float ry){
+  vec2 q = (p - c) / vec2(rx, ry);
+  return abs(length(q) - 1.0) * min(rx, ry);
+}
+
+void main(){
+  float minRes = min(uRes.x, uRes.y);
+  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / minRes;
+  float t = uTime;
+
+  // tremblement de main (boil 8 i/s), même mécanique que noel-crt
+  float tb = floor(t * 8.0) / 8.0;
+  vec2 wob = vec2(noise(uv * 1.6 + vec2(0.0, tb * 0.7)),
+                  noise(uv * 1.6 + vec2(5.3, 2.1 - tb * 0.5))) - 0.5;
+  vec2 p = uv + wob * 0.010 + 0.0016 * vec2(sin(tb * 0.29), cos(tb * 0.23));
+
+  // --- géométrie du visage ---
+  const vec2  EYE_L = vec2(-0.48, 0.18);
+  const vec2  EYE_R = vec2( 0.48, 0.18);
+  const float RX = 0.215;
+  const float RY = 0.195;
+  const float PR = 0.062;
+
+  // yeux : anneau ouvert, ou paupière fermée (courbe douce) selon uBlink
+  float dOpenL  = ringEllipse(p, EYE_L, RX, RY);
+  float dOpenR  = ringEllipse(p, EYE_R, RX, RY);
+  float dCloseL = curveDist(p, EYE_L.x, RX * 0.98, EYE_L.y, 0.030);
+  float dCloseR = curveDist(p, EYE_R.x, RX * 0.98, EYE_R.y, 0.030);
+  float dStroke = min(mix(dOpenL, dCloseL, uBlink), mix(dOpenR, dCloseR, uBlink));
+
+  // sourcils (arche douce)
+  dStroke = min(dStroke, curveDist(p, -0.48, 0.24, 0.555 + uBrowL, -0.032));
+  dStroke = min(dStroke, curveDist(p,  0.48, 0.24, 0.555 + uBrowR, -0.032));
+
+  // nez : deux petits traits
+  dStroke = min(dStroke, sdSeg(p, vec2(0.025, 0.045), vec2(-0.020, -0.195)));
+  dStroke = min(dStroke, sdSeg(p, vec2(-0.020, -0.195), vec2(0.060, -0.182)));
+
+  // bouche : courbe sourire
+  dStroke = min(dStroke, curveDist(p, 0.0, 0.34, uMouthY, uSmile));
+
+  // pupilles : disques pleins qui suivent le regard, effacés au clignement
+  float pupilVis = 1.0 - smoothstep(0.25, 0.55, uBlink);
+  float dPupL = length(p - (EYE_L + uGaze)) - PR;
+  float dPupR = length(p - (EYE_R + uGaze)) - PR;
+  float dPup = min(dPupL, dPupR);
+
+  // --- matière craie ---
+  float press = 0.78 + 0.44 * noise(p * 7.0 + 13.0);
+  float w = 0.0165 * press + 0.0018 * (noise(p * 70.0) - 0.5);
+
+  float aa = max(fwidth(dStroke), 1e-5) * 1.1;
+  float covStroke = 1.0 - smoothstep(w - aa, w + aa, dStroke);
+  float aaP = max(fwidth(dPup), 1e-5) * 1.1;
+  float covPup = (1.0 - smoothstep(-aaP, aaP, dPup)) * pupilVis;
+  float cov = max(covStroke, covPup);
+
+  // halo de phosphore
+  float halo = (1.0 - smoothstep(w * 0.6, w * 5.0, dStroke)) * 0.22
+             + (1.0 - smoothstep(0.0, PR * 3.0, dPup)) * 0.18 * pupilVis;
+
+  // grain grossier (1 octave : aliase en NTSC au-delà)
+  float tooth = noise(p * 95.0);
+  float grain = 0.60 + 0.40 * smoothstep(0.28, 0.72, tooth);
+  float ink = clamp(cov * grain + halo * (0.45 + 0.55 * grain), 0.0, 1.0);
+
+  // fond quasi noir (léger bruit pour éviter le banding)
+  float lum = 0.010 + 0.008 * noise(uv * 3.0 + 9.0);
+  lum = max(lum, ink * 0.92);
+
+  outColor = vec4(vec3(lum), 1.0);
+}
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const hud = document.getElementById('hud');
+  const gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'high-performance'
+  });
+  if (!gl) { hud.textContent = 'WebGL2 indisponible'; console.error('CRT-ART no webgl2'); return; }
+
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src.trim());
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const msg = gl.getShaderInfoLog(s);
+      console.error('CRT-ART shader error: ' + msg);
+      hud.textContent = 'shader: ' + msg;
+      throw new Error(msg);
+    }
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const msg = gl.getProgramInfoLog(prog);
+    console.error('CRT-ART link error: ' + msg);
+    hud.textContent = 'link: ' + msg;
+    return;
+  }
+  gl.useProgram(prog);
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes    = gl.getUniformLocation(prog, 'uRes');
+  const uTime   = gl.getUniformLocation(prog, 'uTime');
+  const uBlink  = gl.getUniformLocation(prog, 'uBlink');
+  const uGaze   = gl.getUniformLocation(prog, 'uGaze');
+  const uBrowL  = gl.getUniformLocation(prog, 'uBrowL');
+  const uBrowR  = gl.getUniformLocation(prog, 'uBrowR');
+  const uSmile  = gl.getUniformLocation(prog, 'uSmile');
+  const uMouthY = gl.getUniformLocation(prog, 'uMouthY');
+
+  // résolution de rendu : #scale=0.5 force une valeur de la liste
+  const SCALES = [1.0, 0.75, 0.5, 0.35];
+  const hashScale = /scale=([0-9.]+)/.exec(location.hash);
+  const DEFAULT_SCALE = 0;   // 1.0 : le coût CPU mesuré est par frame, pas par pixel
+  let scaleIdx = hashScale ? Math.max(0, SCALES.indexOf(parseFloat(hashScale[1]))) : DEFAULT_SCALE;
+
+  // cadence de dessin : 8 i/s par défaut (même budget ventilo que noel-crt),
+  // #fps=24 pour plus fluide au prix du CPU.
+  const hashFps = /fps=([0-9]+)/.exec(location.hash);
+  const FRAME_MS = 1000 / (hashFps ? Math.max(1, parseInt(hashFps[1], 10)) : 8);
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const s = SCALES[scaleIdx];
+    const w = Math.max(1, Math.round(window.innerWidth  * dpr * s));
+    const h = Math.max(1, Math.round(window.innerHeight * dpr * s));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // #t=12.5 fige l'animation à cet instant (captures, réglage)
+  const mT = /(?:^|[#&])t=([0-9.]+)/.exec(location.hash);
+  const T_FREEZE = mT ? parseFloat(mT[1]) : null;
+  const t0 = performance.now();
+
+  // --- animation : tout est fonction déterministe de t (capturable avec #t=) ---
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const easeIO = (u) => { u = clamp(u, 0, 1); return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; };
+  const h1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+  // clignements : fermeture franche d'une frame (0,20–0,25 s > période 1/8 s → au moins
+  // une frame fermée à 8 i/s, même avec un peu de gigue), intervalles 2,6–5,8 s,
+  // double clignement de temps en temps
+  const blinks = [];   // {s, e}
+  let blinkNext = 1.6, blinkIdx = 0;
+  function ensureBlinks(until) {
+    while (blinkNext < until || blinks.length === 0) {
+      const i = blinkIdx++;
+      const dur = 0.20 + 0.05 * h1(i * 3.7 + 2.0);
+      blinks.push({ s: blinkNext, e: blinkNext + dur });
+      let gap = 2.6 + 3.2 * h1(i * 2.37 + 0.4);
+      if (h1(i * 5.11 + 7.3) > 0.74) {           // double clignement
+        const s2 = blinkNext + dur + 0.22 + 0.06 * h1(i * 9.1 + 1.3);
+        blinks.push({ s: s2, e: s2 + dur });
+        gap += dur + 0.28;
+      }
+      blinkNext += gap;
+    }
+  }
+  function blinkValue(t) {
+    ensureBlinks(t + 1);
+    for (let i = blinks.length - 1; i >= 0; i--) {
+      const bl = blinks[i];
+      if (bl.s > t) continue;
+      if (t <= bl.e) return 1;
+      if (bl.e < t) break;
+    }
+    return 0;
+  }
+
+  // regard : balayage de saccades (centre, gauche, droite, haut, coins…)
+  const GAZE_POS = [
+    [0.0, 0.0], [0.0, 0.0], [0.0, 0.008],
+    [-0.095, 0.0], [0.095, 0.0],
+    [0.0, 0.068], [0.0, 0.068],
+    [-0.078, 0.052], [0.080, 0.050],
+    [-0.074, -0.046], [0.074, -0.046],
+    [0.0, -0.058],
+    [-0.050, 0.006], [0.050, 0.006],
+  ];
+  const gazeKeys = [{ t: 0, x: 0, y: 0 }];
+  let gazeNext = 1.1;
+  function ensureGaze(until) {
+    while (gazeNext < until) {
+      const i = gazeKeys.length;
+      const k = GAZE_POS[Math.min(GAZE_POS.length - 1, Math.floor(h1(i * 3.17 + 9.1) * GAZE_POS.length))];
+      const jx = (h1(i * 7.31 + 1.0) - 0.5) * 0.018;
+      const jy = (h1(i * 4.73 + 5.0) - 0.5) * 0.014;
+      gazeKeys.push({ t: gazeNext, x: k[0] + jx, y: k[1] + jy });
+      gazeNext += 1.1 + 2.2 * h1(i * 1.93 + 2.2);
+    }
+  }
+  function gazeAt(t) {
+    ensureGaze(t + 1);
+    let i = gazeKeys.length - 1;
+    while (i > 0 && gazeKeys[i].t > t) i--;
+    const cur = gazeKeys[i], prev = gazeKeys[Math.max(0, i - 1)];
+    const MOVE = 0.17;
+    const u = clamp((t - cur.t) / MOVE, 0, 1);
+    if (i === 0 || u >= 1) return [cur.x, cur.y];
+    const e = easeIO(u);
+    return [prev.x + (cur.x - prev.x) * e, prev.y + (cur.y - prev.y) * e];
+  }
+
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  console.log('CRT-ART renderer: ' + renderer);
+  console.log('CRT-ART screen: ' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + (window.devicePixelRatio || 1));
+
+  let frames = 0, lastReport = performance.now(), fps = 0, lastLog = 0;
+
+  // boucle setTimeout au rythme voulu (le rAF 60 Hz coûte ~11 % CPU même à vide)
+  function frame() {
+    const now = performance.now();
+    resize();
+    const t = T_FREEZE !== null ? T_FREEZE : (now - t0) / 1000;
+
+    const blink = blinkValue(t);
+    const [gx, gy] = gazeAt(t);
+    if (location.hash.includes('debug')) console.log('CRT-ART t=' + t.toFixed(2) + ' blink=' + blink + ' gaze=' + gx.toFixed(3) + ',' + gy.toFixed(3));
+    const up = clamp(gy / 0.068, 0, 1);
+    const sway = 0.5 * Math.sin(t * 0.43 + 1.1) + 0.5 * Math.sin(t * 0.27 + 4.0);
+    const browL = 0.010 + 0.024 * up + 0.011 * sway;
+    const browR = 0.013 + 0.024 * up - 0.011 * sway + 0.004;
+    const smile = 0.034 + 0.017 * Math.sin(t * 0.37 + 0.8) + 0.006 * Math.sin(t * 0.91 + 2.0);
+    const mouthY = -0.340 + 0.005 * Math.sin(t * 0.55);
+
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, t);
+    gl.uniform1f(uBlink, blink);
+    gl.uniform2f(uGaze, gx, gy);
+    gl.uniform1f(uBrowL, browL);
+    gl.uniform1f(uBrowR, browR);
+    gl.uniform1f(uSmile, smile);
+    gl.uniform1f(uMouthY, mouthY);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    frames++;
+    const dt = now - lastReport;
+    if (dt >= 1000) {
+      fps = frames * 1000 / dt;
+      frames = 0; lastReport = now;
+      hud.textContent =
+        fps.toFixed(1) + '/' + (1000 / FRAME_MS).toFixed(0) + ' fps  ' + canvas.width + 'x' + canvas.height + '  scale ' + SCALES[scaleIdx] + '\n' +
+        renderer + '\n' +
+        'h hud  r scale  f fullscreen  q quit';
+      if (now - lastLog > 3000) {
+        lastLog = now;
+        console.log('CRT-ART fps: ' + fps.toFixed(1) + ' at ' + canvas.width + 'x' + canvas.height + ' (' + renderer + ')');
+      }
+    }
+    const wait = T_FREEZE !== null ? 250 : Math.max(0, FRAME_MS - (performance.now() - now));
+    setTimeout(frame, wait);
+  }
+  setTimeout(frame, 0);
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'h') document.body.classList.toggle('hud-off');
+    else if (k === 'r') scaleIdx = (scaleIdx + 1) % SCALES.length;
+    else if (k === 'f') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    }
+    else if (k === 'q' || k === 'escape') { try { window.close(); } catch (_) {} }
+  });
+})();
+</script>
+</body>
+</html>
