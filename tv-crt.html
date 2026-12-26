@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>tv-crt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{cursor:none}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+       color:#9a9a9a;opacity:.85;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+  body.hud-off #hud{display:none}
+</style>
+</head>
+<body class="hud-off">
+<canvas id="c"></canvas>
+<div id="hud"></div>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 a;
+void main(){ gl_Position = vec4(a, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+
+uniform vec2  uRes;    // framebuffer en pixels
+uniform float uTime;   // secondes
+out vec4 outColor;
+
+// ---- tv-crt : la TV rétro anthropomorphe au pouce levé, version cartoon (TV Curtis 5" N&B) ----
+// D'après la 2e illustration de référence : TV rétro à façade turquoise et flanc orange, antennes
+// en V à boules, deux boutons ronds + grille de haut-parleur, grand écran au visage espiègle
+// (sourcils asymétriques, œil plissé, grand sourire à dents), bras noir avec gant crème qui fait
+// pouce levé, main gauche sur le flanc, jambes noires croisées et grosses baskets crèmes.
+// Le tout sur une carte de fond clair (rose -> gris clair), en aplats + contours noirs épais,
+// sur fond noir (luminance seule ; la carte reste au-dessus du quart bas défaillant du tube).
+// Animations déterministes : rebond, balancement, antennes, pouce qui oscille, clignements,
+// clin d'œil, regard, sourire et sourcils.
+
+const float T_BLACK  = 0.015;
+const float T_CARD   = 0.50;
+const float T_TURQ   = 0.25;
+const float T_ORANGE = 0.58;
+const float T_CREAM  = 0.93;
+const float T_GRILLE = 0.44;
+
+float hash(vec2 p){
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+vec2 rot2(vec2 v, float a){
+  float c = cos(a), s = sin(a);
+  return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+float sdRoundRect(vec2 p, vec2 c, vec2 b, float r){
+  vec2 q = abs(p - c) - b + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+float sdSeg(vec2 p, vec2 a, vec2 b){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+float curveDist(vec2 p, float cx, float hw, float ym, float k){
+  float dx = p.x - cx;
+  float xc = clamp(dx, -hw, hw);
+  float u = xc / hw;
+  float yc = ym + k * u * u;
+  float sl = 2.0 * k * u / hw;
+  float dv = (p.y - yc) * inversesqrt(1.0 + sl * sl);
+  return length(vec2(dx - xc, dv));
+}
+// ovale : distance radiale signée (négative à l'intérieur)
+float sdOval(vec2 p, vec2 c, vec2 r){
+  vec2 d = p - c;
+  vec2 q = d / r;
+  float k = length(q);
+  if (k < 1e-4) return -min(r.x, r.y);
+  return (k - 1.0) * length(d) / k;
+}
+// --- helpers de peinture (peintre, du fond vers l'avant) ---
+void paintFill(inout float col, float d, float tone){
+  float a = max(fwidth(d), 1e-5) * 1.1;
+  col = mix(col, tone, smoothstep(a, -a, d));
+}
+void paintOutline(inout float col, float d, float w){
+  float a = max(fwidth(d), 1e-5) * 1.1;
+  col = mix(col, T_BLACK, 1.0 - smoothstep(w - a, w + a, abs(d)));
+}
+void paintCurve(inout float col, float d, float w, float tone){
+  float a = max(fwidth(d), 1e-5) * 1.1;
+  col = mix(col, tone, 1.0 - smoothstep(w - a, w + a, d));
+}
+
+void main(){
+  float minRes = min(uRes.x, uRes.y);
+  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / minRes;
+  float t = uTime;
+
+  // tremblement de main (boil 8 i/s)
+  float tb = floor(t * 8.0) / 8.0;
+  vec2 wob = vec2(noise(uv * 1.6 + vec2(0.0, tb * 0.7)),
+                  noise(uv * 1.6 + vec2(5.3, 2.1 - tb * 0.5))) - 0.5;
+  vec2 p = uv + wob * 0.006 + 0.0012 * vec2(sin(tb * 0.29), cos(tb * 0.23));
+
+  // ---------- carte de fond claire, dans la zone saine du tube ----------
+  float dCard = sdRoundRect(p, vec2(0.0, 0.20), vec2(1.12, 0.64), 0.11);
+  float aC = max(fwidth(dCard), 1e-5) * 1.1;
+  float covCard = smoothstep(aC, -aC, dCard);
+  float ext = 0.010 + 0.004 * noise(uv * 3.0 + 9.0);
+  float cardTone = T_CARD * (0.985 + 0.015 * noise(p * 35.0 + 2.0));
+  float col = mix(ext, cardTone, covCard);
+
+  // ---------- repère personnage : rebond, inclinaison, squash, échelle 0.88 ----------
+  float bob = 0.012 * sin(t * 4.2) + 0.004 * sin(t * 8.3);
+  float tilt = 0.011 * sin(t * 2.1 + 0.4);
+  float sq = 1.0 + 0.010 * sin(t * 4.2 + 0.8);
+  vec2 dp = rot2(p - vec2(0.0, -0.36), tilt);
+  dp.y /= sq;
+  dp.x *= sqrt(sq);
+  dp += vec2(0.0, -0.36) + vec2(0.0, bob);
+  vec2 c = vec2(0.0, 0.20) + (dp - vec2(0.0, 0.20)) / 0.88;
+
+  // animations antennes + gant
+  float sway = 0.035 * sin(t * 3.1 + 0.5);
+  vec2 abase = vec2(0.0, 0.60);
+  vec2 tipL = abase + rot2(vec2(-0.36, 0.745) - abase, sway);
+  vec2 tipR = abase + rot2(vec2( 0.38, 0.745) - abase, -sway);
+
+  float gsw = 0.055 * sin(t * 2.7 + 0.8) + 0.020 * sin(t * 5.4);
+  vec2 gc = vec2(0.80, 0.56) + vec2(0.010 * sin(t * 2.7 + 0.8), 0.006 * sin(t * 2.7 + 1.7));
+  vec2 gl = rot2(c - gc, -gsw);
+
+  // ---------- 1) antennes ----------
+  vec2 abL = vec2(-0.045, 0.60), abR = vec2(0.045, 0.60);
+  float dRod = min(sdSeg(c, abL, tipL), sdSeg(c, abR, tipR)) - 0.021;
+  paintFill(col, dRod, T_BLACK);
+  float dDome = length(c - vec2(0.0, 0.615)) - 0.095;
+  paintFill(col, dDome, T_ORANGE);
+  paintOutline(col, dDome, 0.016);
+  float dBall = min(length(c - tipL), length(c - tipR)) - 0.038;
+  paintFill(col, dBall, T_ORANGE);
+  paintOutline(col, dBall, 0.014);
+
+  // ---------- 2) jambes noires croisées + baskets crème ----------
+  float dLegs = min(min(sdSeg(c, vec2(-0.10, 0.06), vec2(0.05, -0.09)),
+                        sdSeg(c, vec2( 0.05,-0.09), vec2(0.24, -0.25))),
+                    min(sdSeg(c, vec2( 0.14, 0.06), vec2(-0.02,-0.10)),
+                        sdSeg(c, vec2(-0.02,-0.10), vec2(-0.24,-0.25)))) - 0.027;
+  paintFill(col, dLegs, T_BLACK);
+
+  vec2 sl = rot2(c - vec2(-0.29, -0.305), -0.20);
+  vec2 sr = rot2(c - vec2( 0.29, -0.305),  0.20);
+  float dShoeL = sdRoundRect(sl, vec2(0.0), vec2(0.115, 0.056), 0.05);
+  float dShoeR = sdRoundRect(sr, vec2(0.0), vec2(0.115, 0.056), 0.05);
+  float dShoe = min(dShoeL, dShoeR);
+  paintFill(col, dShoe, T_CREAM);
+  // semelles noires
+  float dSoleL = max(sdRoundRect(sl, vec2(0.0, -0.041), vec2(0.106, 0.017), 0.015), dShoeL);
+  float dSoleR = max(sdRoundRect(sr, vec2(0.0, -0.041), vec2(0.106, 0.017), 0.015), dShoeR);
+  paintFill(col, min(dSoleL, dSoleR), T_BLACK);
+  // lacets / plis
+  float dLace = min(
+    min(sdSeg(sl, vec2(-0.012, 0.018), vec2( 0.018, 0.022)), sdSeg(sl, vec2( 0.010, 0.004), vec2( 0.040, 0.008))),
+    min(sdSeg(sr, vec2(-0.012, 0.018), vec2( 0.018, 0.022)), sdSeg(sr, vec2( 0.010, 0.004), vec2( 0.040, 0.008)))
+  ) - 0.0065;
+  paintFill(col, dLace, T_BLACK);
+  paintOutline(col, dShoe, 0.014);
+
+  // ---------- 3) bras droit + gant pouce levé ----------
+  vec2 gEnd = gc + rot2(vec2(-0.10, -0.06), gsw);
+  float dArmR = min(sdSeg(c, vec2(0.44, 0.37), vec2(0.60, 0.44)),
+                    sdSeg(c, vec2(0.60, 0.44), gEnd)) - 0.026;
+  paintFill(col, dArmR, T_BLACK);
+
+  float dGloveR = min(sdRoundRect(gl, vec2(0.0, -0.005), vec2(0.108, 0.088), 0.06),
+                      sdSeg(gl, vec2(0.005, 0.045), vec2(0.030, 0.155)) - 0.040);
+  paintFill(col, dGloveR, T_CREAM);
+  paintOutline(col, dGloveR, 0.015);
+  // plis des doigts repliés + base du pouce
+  paintFill(col, sdSeg(gl, vec2(0.005, 0.060), vec2(0.060, 0.062)) - 0.0085, T_BLACK);
+  paintFill(col, sdSeg(gl, vec2(0.000, -0.018), vec2(0.082, -0.008)) - 0.0085, T_BLACK);
+  paintFill(col, sdSeg(gl, vec2(-0.005, -0.052), vec2(0.072, -0.046)) - 0.0085, T_BLACK);
+
+  // ---------- 4) bras gauche (derrière la coque), puis coque : flanc orange + façade turquoise ----------
+  float dArmL = min(
+      min(sdSeg(c, vec2(-0.55, 0.350), vec2(-0.71, 0.350)),
+          sdSeg(c, vec2(-0.71, 0.350), vec2(-0.785, 0.250))),
+      min(sdSeg(c, vec2(-0.785, 0.250), vec2(-0.725, 0.145)),
+          sdSeg(c, vec2(-0.725, 0.145), vec2(-0.655, 0.115)))) - 0.028;
+  paintFill(col, dArmL, T_BLACK);
+
+  float dBack = sdRoundRect(c, vec2(-0.085, 0.33), vec2(0.54, 0.295), 0.11);
+  paintFill(col, dBack, T_ORANGE);
+  paintOutline(col, dBack, 0.020);
+
+  float dFac = sdRoundRect(c, vec2(-0.06, 0.355), vec2(0.52, 0.275), 0.11);
+  paintFill(col, dFac, T_TURQ);
+  paintOutline(col, dFac, 0.020);
+
+  // ---------- 5) main gauche sur le coin du boîtier ----------
+  vec2 glL = rot2(c - vec2(-0.625, 0.12), -0.25);
+  float dGloveL = min(sdRoundRect(glL, vec2(0.0), vec2(0.068, 0.076), 0.048),
+                      sdSeg(glL, vec2(-0.01, 0.06), vec2(0.032, 0.095)) - 0.030);
+  paintFill(col, dGloveL, T_CREAM);
+  paintOutline(col, dGloveL, 0.013);
+  paintFill(col, sdSeg(glL, vec2(0.020, -0.055), vec2(0.025, 0.015)) - 0.0065, T_BLACK);
+  paintFill(col, sdSeg(glL, vec2(0.043, -0.050), vec2(0.047, 0.010)) - 0.0065, T_BLACK);
+
+  // ---------- 6) commandes : deux boutons ronds + grille haut-parleur ----------
+  float dK1 = length(c - vec2(-0.37, 0.53)) - 0.075;
+  paintFill(col, dK1, T_CREAM);
+  paintOutline(col, dK1, 0.014);
+  vec2 k1l = rot2(c - vec2(-0.37, 0.53), -0.70);
+  paintFill(col, sdSeg(k1l, vec2(-0.042, 0.0), vec2(0.042, 0.0)) - 0.010, T_BLACK);
+
+  float dK2 = length(c - vec2(-0.37, 0.385)) - 0.075;
+  paintFill(col, dK2, T_CREAM);
+  paintOutline(col, dK2, 0.014);
+  vec2 k2l = rot2(c - vec2(-0.37, 0.385), 0.55);
+  paintFill(col, sdSeg(k2l, vec2(-0.042, 0.0), vec2(0.042, 0.0)) - 0.010, T_BLACK);
+
+  float dGr = sdRoundRect(c, vec2(-0.36, 0.205), vec2(0.105, 0.085), 0.03);
+  paintFill(col, dGr, T_GRILLE);
+  paintOutline(col, dGr, 0.012);
+  float bars = 1e9;
+  bars = min(bars, sdSeg(c, vec2(-0.438, 0.152), vec2(-0.282, 0.152)));
+  bars = min(bars, sdSeg(c, vec2(-0.438, 0.186), vec2(-0.282, 0.186)));
+  bars = min(bars, sdSeg(c, vec2(-0.438, 0.220), vec2(-0.282, 0.220)));
+  bars = min(bars, sdSeg(c, vec2(-0.438, 0.254), vec2(-0.282, 0.254)));
+  paintFill(col, bars - 0.0085, T_BLACK);
+
+  // ---------- 7) écran : cadre noir, fond orange ----------
+  float dFrame = sdRoundRect(c, vec2(0.155, 0.36), vec2(0.265, 0.225), 0.06);
+  paintFill(col, dFrame, T_BLACK);
+  float dScr = sdRoundRect(c, vec2(0.155, 0.36), vec2(0.232, 0.192), 0.04);
+  paintFill(col, dScr, T_ORANGE);
+
+  // ---------- 8) visage sur l'écran ----------
+  // animation du visage
+  float bph = mod(t + 0.9, 3.6);
+  float blink = smoothstep(0.02, 0.06, bph) * (1.0 - smoothstep(0.28, 0.32, bph));
+  float wph = mod(t + 4.1, 6.8);
+  float wink = smoothstep(0.04, 0.09, wph) * (1.0 - smoothstep(0.42, 0.48, wph));
+  float closeL = blink;
+  float closeR = max(blink, wink);
+  vec2 glk = vec2(0.010 * sin(t * 0.9) + 0.006 * sin(t * 2.3 + 1.0),
+                  0.007 * sin(t * 0.7 + 2.0));
+  float browLift = 0.006 * sin(t * 1.7 + 0.3) + 0.007 * wink;
+  float grin = clamp(0.78 + 0.14 * sin(t * 1.6 + 0.5) + 0.12 * wink, 0.55, 1.0);
+
+  // yeux : gauche grand ouvert, droit plus plissé (air malin)
+  for (int i = 0; i < 2; i++) {
+    vec2 ec = (i == 0) ? vec2(0.085, 0.428) : vec2(0.228, 0.430);
+    vec2 rad = (i == 0) ? vec2(0.048, 0.061) : vec2(0.047, 0.050);
+    float cl = (i == 0) ? closeL : closeR;
+    float openVis = 1.0 - smoothstep(0.35, 0.65, cl);
+    vec2 e = c - ec;
+
+    vec2 rr = vec2(rad.x, max(rad.y * (1.0 - 0.88 * cl), 0.006));
+    float kk = length(e / rr);
+    float dEye = (kk < 1e-4) ? -min(rr.x, rr.y) : (kk - 1.0) * length(e) / kk;
+    float aE = max(fwidth(dEye), 1e-5) * 1.1;
+
+    // blanc
+    col = mix(col, T_CREAM, smoothstep(aE, -aE, dEye) * openVis);
+    // pupille noire (regard vers le pouce levé, léger va-et-vient)
+    vec2 po = (i == 0) ? vec2(0.008, 0.010) : vec2(0.006, 0.008);
+    float pr = (i == 0) ? 0.026 : 0.022;
+    float dPup = length(e - (po + glk)) - pr;
+    float aP = max(fwidth(dPup), 1e-5) * 1.1;
+    col = mix(col, T_BLACK, smoothstep(aP, -aP, dPup) * openVis);
+    // reflet
+    float dGl = length(e - (po + glk + vec2(-0.009, 0.010))) - 0.008;
+    col = mix(col, T_CREAM, smoothstep(aP, -aP, dGl) * openVis);
+    // contour noir de l'œil
+    col = mix(col, T_BLACK, (1.0 - smoothstep(0.0110 - aE, 0.0110 + aE, abs(dEye))) * openVis);
+    // paupière fermée : arc épais (∩)
+    float dLid = curveDist(c, ec.x, rad.x * 1.15, ec.y + 0.004, -0.022);
+    float aL = max(fwidth(dLid), 1e-5) * 1.1;
+    col = mix(col, T_BLACK, (1.0 - smoothstep(0.0125 - aL, 0.0125 + aL, dLid)) * smoothstep(0.30, 0.60, cl));
+  }
+
+  // sourcils : gauche court et haut, droit long et bas (confiance, malice)
+  float dBrowL = curveDist(c, 0.085, 0.055, 0.505 + browLift, -0.016);
+  float dBrowR = curveDist(c, 0.228, 0.062, 0.498 + browLift * 0.7, -0.008);
+  paintCurve(col, dBrowL, 0.0125, T_BLACK);
+  paintCurve(col, dBrowR, 0.0125, T_BLACK);
+
+  // nez : petit ovale orange contourné de noir
+  float dNose = sdOval(c, vec2(0.158, 0.386), vec2(0.023, 0.019));
+  paintOutline(col, dNose, 0.0100);
+
+  // bouche : grand sourire ouvert, silhouette noire + dents crème à 3 bosses
+  float MWf = 0.132;
+  float yMf = 0.318;
+  float Kf = 0.032;
+  float Df = 0.085 * grin;
+  vec2 cm = c - vec2(0.0, 0.004 * clamp((c.x - 0.155) / MWf, -1.0, 1.0));
+  float uum = clamp((c.x - 0.155) / MWf, -1.0, 1.0);
+  float yC = yMf + Kf * uum * uum;
+  float yL = yMf - Df + (Kf + Df) * uum * uum;
+  float sM = max(max(cm.y - yC, yL - cm.y), abs(c.x - 0.155) - MWf);
+  float aM = max(fwidth(sM), 1e-5) * 1.1;
+  float covM = smoothstep(aM, -aM, sM);
+  col = mix(col, T_BLACK, covM);
+
+  float depth = yC - cm.y; // profondeur sous la lèvre haute
+  float teeth = covM * smoothstep(0.036, 0.030, depth) * smoothstep(0.003, 0.009, depth);
+  float gap = smoothstep(0.0065, 0.0035, abs(abs(c.x - 0.155) - 0.045));
+  teeth *= (1.0 - gap);
+  col = mix(col, T_CREAM, teeth);
+
+  // clip final à la carte + grain global
+  col = mix(ext, col, covCard);
+  float grain = 0.96 + 0.04 * smoothstep(0.25, 0.75, noise(uv * 95.0 + 11.0));
+  col *= grain;
+  col = clamp(col, 0.0, 1.0);
+
+  outColor = vec4(vec3(col), 1.0);
+}
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const hud = document.getElementById('hud');
+  const gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'high-performance'
+  });
+  if (!gl) { hud.textContent = 'WebGL2 indisponible'; console.error('CRT-ART no webgl2'); return; }
+
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src.trim());
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const msg = gl.getShaderInfoLog(s);
+      console.error('CRT-ART shader error: ' + msg);
+      hud.textContent = 'shader: ' + msg;
+      throw new Error(msg);
+    }
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const msg = gl.getProgramInfoLog(prog);
+    console.error('CRT-ART link error: ' + msg);
+    hud.textContent = 'link: ' + msg;
+    return;
+  }
+  gl.useProgram(prog);
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+
+  const SCALES = [1.0, 0.75, 0.5, 0.35];
+  const hashScale = /scale=([0-9.]+)/.exec(location.hash);
+  let scaleIdx = hashScale ? Math.max(0, SCALES.indexOf(parseFloat(hashScale[1]))) : 0;
+  const hashFps = /fps=([0-9]+)/.exec(location.hash);
+  const FRAME_MS = 1000 / (hashFps ? Math.max(1, parseInt(hashFps[1], 10)) : 8);
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const s = SCALES[scaleIdx];
+    const w = Math.max(1, Math.round(window.innerWidth  * dpr * s));
+    const h = Math.max(1, Math.round(window.innerHeight * dpr * s));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // #t=12.5 fige l'animation à cet instant (captures, réglage)
+  const mT = /(?:^|[#&])t=([0-9.]+)/.exec(location.hash);
+  const T_FREEZE = mT ? parseFloat(mT[1]) : null;
+  const t0 = performance.now();
+
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  console.log('CRT-ART renderer: ' + renderer);
+  console.log('CRT-ART screen: ' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + (window.devicePixelRatio || 1));
+
+  let frames = 0, lastReport = performance.now(), fps = 0, lastLog = 0;
+
+  function frame() {
+    const now = performance.now();
+    resize();
+    const t = T_FREEZE !== null ? T_FREEZE : (now - t0) / 1000;
+    if (location.hash.includes('debug') && frames === 0) console.log('CRT-ART t=' + t.toFixed(2));
+
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, t);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    frames++;
+    const dt = now - lastReport;
+    if (dt >= 1000) {
+      fps = frames * 1000 / dt;
+      frames = 0; lastReport = now;
+      hud.textContent =
+        fps.toFixed(1) + '/' + (1000 / FRAME_MS).toFixed(0) + ' fps  ' + canvas.width + 'x' + canvas.height + '  scale ' + SCALES[scaleIdx] + '\n' +
+        renderer + '\n' +
+        'h hud  r scale  f fullscreen  q quit';
+      if (now - lastLog > 3000) {
+        lastLog = now;
+        console.log('CRT-ART fps: ' + fps.toFixed(1) + ' at ' + canvas.width + 'x' + canvas.height + ' (' + renderer + ')');
+      }
+    }
+    const wait = T_FREEZE !== null ? 250 : Math.max(0, FRAME_MS - (performance.now() - now));
+    setTimeout(frame, wait);
+  }
+  setTimeout(frame, 0);
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'h') document.body.classList.toggle('hud-off');
+    else if (k === 'r') scaleIdx = (scaleIdx + 1) % SCALES.length;
+    else if (k === 'f') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    }
+    else if (k === 'q' || k === 'escape') { try { window.close(); } catch (_) {} }
+  });
+})();
+</script>
+</body>
+</html>

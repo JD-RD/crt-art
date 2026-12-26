@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>cartoon-crt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{cursor:none}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+       color:#9a9a9a;opacity:.85;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+  body.hud-off #hud{display:none}
+</style>
+</head>
+<body class="hud-off">
+<canvas id="c"></canvas>
+<div id="hud"></div>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 a;
+void main(){ gl_Position = vec4(a, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+
+uniform vec2  uRes;       // framebuffer en pixels
+uniform float uTime;      // secondes
+uniform float uEyeL;      // ouverture œil gauche (0 fermé / 1 grand ouvert)
+uniform float uEyeR;
+uniform float uHappyL;    // œil gauche en arc joyeux ∩
+uniform float uHappyR;
+uniform vec2  uGaze;      // décalage des pupilles (unités visage)
+uniform float uBrowL;     // levée sourcil gauche
+uniform float uBrowR;
+uniform float uMouthOpen; // 0 = sourire ligne, 1 = grand rire ouvert
+uniform float uMouthW;    // demi-largeur de la bouche (petit pour un « O »)
+uniform float uSmile;     // coins de la bouche levés
+uniform float uBlush;     // opacité des joues
+uniform float uBounce;    // énergie du rebond cartoon
+uniform float uSpark;     // éclats scintillants
+out vec4 outColor;
+
+// ---- cartoon-crt : visage cartoon au trait gras sur le tube (TV Curtis 5" N&B, NTSC, 4:3) ----
+// Inspiré des télés anthropomorphes rétro : grands yeux blancs à pupilles noires et reflets,
+// sourcils broussailleux mobiles, grand sourire ligne / rire ouvert avec dents et langue,
+// joues roses (grises en luminance), yeux fermés en arcs joyeux, clin d'œil, surprise,
+// rebond squash & stretch. Le boîtier de la TV sert de tête. Luminance seule, trait clair
+// sur noir, boil 8 i/s, cadré au-dessus du quart bas défaillant du tube.
+
+float hash(vec2 p){
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+vec2 rot2(vec2 v, float a){
+  float c = cos(a), s = sin(a);
+  return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+// courbe y = ym + k*(x/hw)^2 sur |x| <= hw (coins levés si k > 0)
+float curveDist(vec2 p, float cx, float hw, float ym, float k){
+  float dx = p.x - cx;
+  float xc = clamp(dx, -hw, hw);
+  float u = xc / hw;
+  float yc = ym + k * u * u;
+  float sl = 2.0 * k * u / hw;
+  float dv = (p.y - yc) * inversesqrt(1.0 + sl * sl);
+  return length(vec2(dx - xc, dv));
+}
+// masque doux d'ellipse pleine (joues)
+float ellipseMask(vec2 p, vec2 c, vec2 r){
+  vec2 q = (p - c) / r;
+  return (length(q) - 1.0) * min(r.x, r.y);
+}
+// étoile à 4 branches (astéroïde) : f < 0 à l'intérieur
+float star4(vec2 p, vec2 c, float r, float ang){
+  vec2 d = rot2(p - c, ang) / max(r, 1e-3);
+  return sqrt(abs(d.x)) + sqrt(abs(d.y)) - 1.0;
+}
+
+void main(){
+  float minRes = min(uRes.x, uRes.y);
+  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / minRes;
+  float t = uTime;
+
+  // tremblement de main (boil 8 i/s), même mécanique que les autres pièces
+  float tb = floor(t * 8.0) / 8.0;
+  vec2 wob = vec2(noise(uv * 1.6 + vec2(0.0, tb * 0.7)),
+                  noise(uv * 1.6 + vec2(5.3, 2.1 - tb * 0.5))) - 0.5;
+  vec2 p = uv + wob * 0.006 + 0.0012 * vec2(sin(tb * 0.29), cos(tb * 0.23));
+
+  // rebond cartoon : squash & stretch + léger dandinement, amplitude modulée par uBounce
+  float joy = 0.5 + 0.5 * uBounce;
+  float sq = 1.0 + 0.016 * joy * sin(t * 6.0 + 1.3);
+  float tilt = 0.013 * sin(t * 3.1 + 0.7) * (0.55 + 0.45 * uBounce);
+  float bob = 0.012 * joy * sin(t * 6.0);
+  vec2 piv = vec2(0.0, 0.06);
+  vec2 d = rot2(p - piv, tilt);
+  d.y /= sq;
+  d.x *= sqrt(sq);
+  vec2 q = d + piv + vec2(0.0, bob + 0.015);
+
+  // pinceau gras
+  float press = 0.97 + 0.06 * noise(q * 7.0 + 13.0);
+  float w = 0.0235 * press + 0.0008 * (noise(q * 70.0) - 0.5);
+  float grainL = 0.90 + 0.10 * smoothstep(0.28, 0.72, noise(q * 95.0));   // traits
+  float grainF = 0.985 + 0.015 * smoothstep(0.28, 0.72, noise(q * 60.0 + 7.0)); // aplats clairs : lisses
+
+  float dLine = 1e9;     // sourcils + contours de la bouche
+  float covWhite = 0.0;  // blancs des yeux
+  float covGlint = 0.0;  // reflets dans les pupilles
+  float covArc = 0.0;    // yeux fermés joyeux (arcs ∩)
+
+  // ---------- yeux ----------
+  for (int i = 0; i < 2; i++) {
+    float sgn = (i == 0) ? -1.0 : 1.0;
+    vec2 ec = vec2(0.42 * sgn, 0.28);
+    float op = (i == 0) ? uEyeL : uEyeR;
+    float ha = (i == 0) ? uHappyL : uHappyR;
+    vec2 e = q - ec;
+
+    // blanc de l'œil : ellipse qui s'écrase en barre au clignement
+    float ry = mix(0.014, 0.280, clamp(op, 0.0, 1.0));
+    float dS = (length(e / vec2(0.235, ry)) - 1.0) * min(0.235, ry);
+    float aaS = max(fwidth(dS), 1e-5) * 1.1;
+    float scl = smoothstep(aaS, -aaS, dS);
+
+    // pupille noire (creusée dans le blanc) + reflets
+    float pv = smoothstep(0.28, 0.55, op);
+    float vis = 1.0 - smoothstep(0.15, 0.55, ha);
+    float dP = length(e - uGaze) - 0.115;
+    float aaP = max(fwidth(dP), 1e-5) * 1.1;
+    float pup = smoothstep(aaP, -aaP, dP) * pv;
+    covWhite = max(covWhite, scl * (1.0 - pup) * vis);
+
+    float dg = min(length(e - (uGaze + vec2(-0.044, 0.050))) - 0.038,
+                   length(e - (uGaze + vec2( 0.050, -0.055))) - 0.018);
+    float aag = max(fwidth(dg), 1e-5) * 1.1;
+    covGlint = max(covGlint, smoothstep(aag, -aag, dg) * pv * vis * scl);
+
+    // œil fermé joyeux : arc ∩ épais
+    float dA = curveDist(q, ec.x, 0.210, ec.y + 0.105, -0.095);
+    float aaA = max(fwidth(dA), 1e-5) * 1.1;
+    covArc = max(covArc, (1.0 - smoothstep(w * 1.05 - aaA, w * 1.05 + aaA, dA)) * ha);
+  }
+
+  // ---------- sourcils (légère asymétrie : le droit un peu plus haut et plus arqué) ----------
+  dLine = min(dLine, curveDist(q, -0.42, 0.220, 0.700 + uBrowL, -0.052));
+  dLine = min(dLine, curveDist(q,  0.42, 0.220, 0.704 + uBrowR, -0.055));
+
+  // ---------- bouche : sourire ligne / rire ouvert (dents + langue), léger déhanché ----
+  float MW = max(uMouthW, 0.05);
+  float D  = 0.22 * clamp(uMouthOpen, 0.0, 1.2);
+  float yM = -0.16;
+  vec2 qm = q - vec2(0.0, 0.008 * clamp(q.x / MW, -1.0, 1.0));
+  dLine = min(dLine, curveDist(qm, 0.0, MW, yM, uSmile));
+  dLine = min(dLine, curveDist(qm, 0.0, MW, yM - D, uSmile + D));
+
+  float uu = clamp(q.x / MW, -1.0, 1.0);
+  float yC = yM + uSmile * uu * uu;
+  float yL = yM - D + (uSmile + D) * uu * uu;
+  float sM = max(max(qm.y - yC, yL - qm.y), abs(q.x) - MW);
+  float aaM = max(fwidth(sM), 1e-5) * 1.1;
+  float covMouth = smoothstep(aaM, -aaM, sM);
+
+  // dents : bande claire sous la lèvre supérieure quand la bouche est bien ouverte et large
+  float teethBand = smoothstep(0.076, 0.058, yC - qm.y);
+  float teethVis  = smoothstep(0.14, 0.21, D) * smoothstep(0.22, 0.30, MW);
+  float covTeeth  = covMouth * teethBand * teethVis;
+
+  // langue : ellipse au fond de la bouche (pas sur le petit « O »)
+  float tongueVis = smoothstep(0.15, 0.35, uMouthOpen) * smoothstep(0.20, 0.27, MW);
+  vec2 tc = vec2(0.02, yM - D * 0.72);
+  float dT = (length((qm - tc) / vec2(0.185, 0.082)) - 1.0) * 0.082;
+  float aaT = max(fwidth(dT), 1e-5) * 1.1;
+  float covTongue = smoothstep(aaT, -aaT, dT) * covMouth * tongueVis;
+
+  // ---------- joues (blush gris) ----------
+  float dBl = min(ellipseMask(q, vec2(-0.67, -0.06), vec2(0.115, 0.070)),
+                  ellipseMask(q, vec2( 0.67, -0.06), vec2(0.115, 0.070)));
+  float covBlush = smoothstep(0.004, -0.006, dBl) * uBlush;
+
+  // ---------- éclats (étoiles à 4 branches) ----------
+  float tw1 = 0.75 + 0.25 * sin(t * 9.0 + 0.5);
+  float tw2 = 0.75 + 0.25 * sin(t * 9.0 + 2.6);
+  float s1 = star4(p, vec2( 0.94, 0.60), 0.090 * (0.85 + 0.15 * sin(t * 9.0)),      0.25);
+  float s2 = star4(p, vec2(-0.98, 0.42), 0.065 * (0.85 + 0.15 * sin(t * 9.0 + 2.1)), 0.15);
+  float covSpark = max(smoothstep(0.06, -0.04, s1) * tw1,
+                       smoothstep(0.06, -0.04, s2) * tw2) * uSpark;
+
+  // ---------- matière / luminance ----------
+  float aaD = max(fwidth(dLine), 1e-5) * 1.1;
+  float covLine = 1.0 - smoothstep(w - aaD, w + aaD, dLine);
+  float halo = (1.0 - smoothstep(w * 0.6, w * 4.5, dLine)) * 0.09;
+
+  float inkLine   = max(covLine, covArc) * grainL + halo * (0.45 + 0.55 * grainL);
+  float inkWhite  = covWhite * grainF * 0.88;
+  float inkGlint  = covGlint * 0.99;
+  float inkTeeth  = covTeeth * grainF * 0.88;
+  float inkTongue = covTongue * grainF * 0.48;
+  float inkBlush  = covBlush * grainF * 0.52;
+  float inkSpark  = covSpark * grainL * 0.88;
+
+  float ink = max(max(inkLine, inkWhite), max(inkGlint, inkTeeth));
+  ink = max(ink, max(inkTongue, max(inkBlush, inkSpark)));
+
+  float lum = 0.010 + 0.008 * noise(uv * 3.0 + 9.0);
+  lum = max(lum, clamp(ink, 0.0, 1.0) * 0.94);
+
+  outColor = vec4(vec3(lum), 1.0);
+}
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const hud = document.getElementById('hud');
+  const gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'high-performance'
+  });
+  if (!gl) { hud.textContent = 'WebGL2 indisponible'; console.error('CRT-ART no webgl2'); return; }
+
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src.trim());
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const msg = gl.getShaderInfoLog(s);
+      console.error('CRT-ART shader error: ' + msg);
+      hud.textContent = 'shader: ' + msg;
+      throw new Error(msg);
+    }
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const msg = gl.getProgramInfoLog(prog);
+    console.error('CRT-ART link error: ' + msg);
+    hud.textContent = 'link: ' + msg;
+    return;
+  }
+  gl.useProgram(prog);
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const U = {};
+  ['uRes', 'uTime', 'uEyeL', 'uEyeR', 'uHappyL', 'uHappyR', 'uGaze', 'uBrowL', 'uBrowR',
+   'uMouthOpen', 'uMouthW', 'uSmile', 'uBlush', 'uBounce', 'uSpark']
+    .forEach(n => { U[n] = gl.getUniformLocation(prog, n); });
+
+  const SCALES = [1.0, 0.75, 0.5, 0.35];
+  const hashScale = /scale=([0-9.]+)/.exec(location.hash);
+  let scaleIdx = hashScale ? Math.max(0, SCALES.indexOf(parseFloat(hashScale[1]))) : 0;
+  const hashFps = /fps=([0-9]+)/.exec(location.hash);
+  const FRAME_MS = 1000 / (hashFps ? Math.max(1, parseInt(hashFps[1], 10)) : 8);
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const s = SCALES[scaleIdx];
+    const w = Math.max(1, Math.round(window.innerWidth  * dpr * s));
+    const h = Math.max(1, Math.round(window.innerHeight * dpr * s));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // #t=12.5 fige l'animation à cet instant (captures, réglage)
+  const mT = /(?:^|[#&])t=([0-9.]+)/.exec(location.hash);
+  const T_FREEZE = mT ? parseFloat(mT[1]) : null;
+  const t0 = performance.now();
+
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const easeIO = (u) => { u = clamp(u, 0, 1); return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; };
+  const h1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+  // --- émotions cartoon (déterministes) : durées [min,max], yeux, arc joyeux, regard,
+  //     sourcils, bouche (ouverture / largeur / coins), joues, rebond, éclats ---
+  const EMOTES = [
+    { name: 'sourire', dur: [0.7, 1.2], eL: 0.95, eR: 0.95, hL: 0, hR: 0, gx:  0.000, gy:  0.006, bL: 0.000, bR: 0.000, mO: 0.10, mW: 0.36, mK: 0.10, blush: 0.50, bounce: 0.35, spark: 0.00 },
+    { name: 'gauche',  dur: [0.8, 1.3], eL: 0.95, eR: 0.95, hL: 0, hR: 0, gx: -0.075, gy:  0.015, bL: 0.000, bR: 0.040, mO: 0.12, mW: 0.36, mK: 0.11, blush: 0.50, bounce: 0.30, spark: 0.00 },
+    { name: 'droite',  dur: [0.8, 1.3], eL: 0.95, eR: 0.95, hL: 0, hR: 0, gx:  0.075, gy:  0.015, bL: 0.040, bR: 0.000, mO: 0.12, mW: 0.36, mK: 0.11, blush: 0.50, bounce: 0.30, spark: 0.00 },
+    { name: 'haut',    dur: [0.6, 0.95], eL: 1.00, eR: 1.00, hL: 0, hR: 0, gx:  0.000, gy:  0.055, bL: 0.050, bR: 0.042, mO: 0.10, mW: 0.35, mK: 0.09, blush: 0.55, bounce: 0.35, spark: 0.00 },
+    { name: 'rire',    dur: [1.2, 1.9], eL: 0.95, eR: 0.95, hL: 1, hR: 1, gx:  0.000, gy:  0.000, bL: 0.055, bR: 0.055, mO: 0.90, mW: 0.39, mK: 0.11, blush: 1.00, bounce: 1.00, spark: 0.70 },
+    { name: 'ferme',   dur: [0.9, 1.5], eL: 0.95, eR: 0.95, hL: 1, hR: 1, gx:  0.000, gy:  0.000, bL: 0.025, bR: 0.025, mO: 0.16, mW: 0.36, mK: 0.12, blush: 0.80, bounce: 0.55, spark: 0.30 },
+    { name: 'clinD',   dur: [0.55, 0.85], eL: 0.95, eR: 0.00, hL: 0, hR: 1, gx: -0.015, gy: 0.010, bL: 0.000, bR: 0.042, mO: 0.25, mW: 0.35, mK: 0.12, blush: 0.75, bounce: 0.60, spark: 0.55 },
+    { name: 'clinG',   dur: [0.55, 0.85], eL: 0.00, eR: 0.95, hL: 1, hR: 0, gx:  0.015, gy: 0.010, bL: 0.042, bR: 0.000, mO: 0.25, mW: 0.35, mK: 0.12, blush: 0.75, bounce: 0.60, spark: 0.55 },
+    { name: 'surprise', dur: [0.65, 0.95], eL: 1.00, eR: 1.00, hL: 0, hR: 0, gx: 0.000, gy: 0.010, bL: 0.075, bR: 0.075, mO: 0.95, mW: 0.12, mK: 0.0, blush: 0.18, bounce: 0.70, spark: 0.50 },
+  ];
+  const poseKeys = [{
+    t: 0, eL: 0.95, eR: 0.95, hL: 0, hR: 0, gx: 0, gy: 0.006, bL: 0, bR: 0,
+    mO: 0.10, mW: 0.36, mK: 0.10, blush: 0.50, bounce: 0.35, spark: 0
+  }];
+  let poseNext = 0.9, poseIdx = 0, lastEmote = 0;
+
+  function ensurePoses(until) {
+    while (poseNext < until) {
+      const i = poseIdx++;
+      let ei = Math.min(EMOTES.length - 1, Math.floor(h1(i * 4.7 + 1.3) * EMOTES.length));
+      if (ei === lastEmote) ei = (ei + 1) % EMOTES.length;
+      lastEmote = ei;
+      const e = EMOTES[ei];
+      poseKeys.push({
+        t: poseNext, eL: e.eL, eR: e.eR, hL: e.hL, hR: e.hR, gx: e.gx, gy: e.gy,
+        bL: e.bL, bR: e.bR, mO: e.mO, mW: e.mW, mK: e.mK,
+        blush: e.blush, bounce: e.bounce, spark: e.spark
+      });
+      poseNext += e.dur[0] + (e.dur[1] - e.dur[0]) * h1(i * 2.71 + 7.7);
+    }
+  }
+  function poseAt(t) {
+    ensurePoses(t + 1);
+    let i = poseKeys.length - 1;
+    while (i > 0 && poseKeys[i].t > t) i--;
+    const cur = poseKeys[i], prev = poseKeys[Math.max(0, i - 1)];
+    const TRANS = 0.14;
+    const k = i === 0 ? 1 : easeIO(clamp((t - cur.t) / TRANS, 0, 1));
+    const mix = (a, b) => a + (b - a) * k;
+    return {
+      eL: mix(prev.eL, cur.eL), eR: mix(prev.eR, cur.eR),
+      hL: mix(prev.hL, cur.hL), hR: mix(prev.hR, cur.hR),
+      gx: mix(prev.gx, cur.gx), gy: mix(prev.gy, cur.gy),
+      bL: mix(prev.bL, cur.bL), bR: mix(prev.bR, cur.bR),
+      mO: mix(prev.mO, cur.mO), mW: mix(prev.mW, cur.mW), mK: mix(prev.mK, cur.mK),
+      blush: mix(prev.blush, cur.blush), bounce: mix(prev.bounce, cur.bounce),
+      spark: mix(prev.spark, cur.spark)
+    };
+  }
+
+  // --- clignements rapides (fermeture franche d'une frame, 0,19–0,24 s) ---
+  const blinks = [];
+  let blinkNext = 2.1, blinkIdx = 0;
+  function ensureBlinks(until) {
+    while (blinkNext < until || blinks.length === 0) {
+      const i = blinkIdx++;
+      const dur = 0.19 + 0.05 * h1(i * 3.7 + 2.0);
+      blinks.push({ s: blinkNext, e: blinkNext + dur });
+      blinkNext += 2.2 + 2.4 * h1(i * 1.93 + 5.1);
+    }
+  }
+  function blinkValue(t) {
+    ensureBlinks(t + 1);
+    for (let i = blinks.length - 1; i >= 0; i--) {
+      const bl = blinks[i];
+      if (bl.s > t) continue;
+      if (t <= bl.e) return 1;
+      if (bl.e < t) break;
+    }
+    return 0;
+  }
+
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  console.log('CRT-ART renderer: ' + renderer);
+  console.log('CRT-ART screen: ' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + (window.devicePixelRatio || 1));
+
+  let frames = 0, lastReport = performance.now(), fps = 0, lastLog = 0;
+
+  function frame() {
+    const now = performance.now();
+    resize();
+    const t = T_FREEZE !== null ? T_FREEZE : (now - t0) / 1000;
+
+    const pose = poseAt(t);
+    const blink = blinkValue(t);
+    const canBlink = pose.eL > 0.7 && pose.eR > 0.7 && pose.hL < 0.2 && pose.hR < 0.2 && pose.mO < 0.5;
+    const eL = (blink && canBlink) ? 0.0 : pose.eL;
+    const eR = (blink && canBlink) ? 0.0 : pose.eR;
+    const asym = 0.003 * Math.sin(t * 0.7 + 0.4);
+    const bL = pose.bL + asym;
+    const bR = pose.bR + 0.004 - asym;
+    if (location.hash.includes('debug')) {
+      console.log('CRT-ART t=' + t.toFixed(2) + ' eL=' + eL.toFixed(2) + ' eR=' + eR.toFixed(2) +
+        ' happy=' + pose.hL.toFixed(0) + '/' + pose.hR.toFixed(0) +
+        ' gaze=' + pose.gx.toFixed(3) + ',' + pose.gy.toFixed(3) +
+        ' mouth=' + pose.mO.toFixed(2) + ',' + pose.mW.toFixed(2) +
+        ' bounce=' + pose.bounce.toFixed(2) + ' blink=' + blink);
+    }
+
+    gl.uniform2f(U.uRes, canvas.width, canvas.height);
+    gl.uniform1f(U.uTime, t);
+    gl.uniform1f(U.uEyeL, eL);
+    gl.uniform1f(U.uEyeR, eR);
+    gl.uniform1f(U.uHappyL, pose.hL);
+    gl.uniform1f(U.uHappyR, pose.hR);
+    gl.uniform2f(U.uGaze, pose.gx, pose.gy);
+    gl.uniform1f(U.uBrowL, bL);
+    gl.uniform1f(U.uBrowR, bR);
+    gl.uniform1f(U.uMouthOpen, pose.mO);
+    gl.uniform1f(U.uMouthW, pose.mW);
+    gl.uniform1f(U.uSmile, pose.mK);
+    gl.uniform1f(U.uBlush, pose.blush);
+    gl.uniform1f(U.uBounce, pose.bounce);
+    gl.uniform1f(U.uSpark, pose.spark);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    frames++;
+    const dt = now - lastReport;
+    if (dt >= 1000) {
+      fps = frames * 1000 / dt;
+      frames = 0; lastReport = now;
+      hud.textContent =
+        fps.toFixed(1) + '/' + (1000 / FRAME_MS).toFixed(0) + ' fps  ' + canvas.width + 'x' + canvas.height + '  scale ' + SCALES[scaleIdx] + '\n' +
+        renderer + '\n' +
+        'h hud  r scale  f fullscreen  q quit';
+      if (now - lastLog > 3000) {
+        lastLog = now;
+        console.log('CRT-ART fps: ' + fps.toFixed(1) + ' at ' + canvas.width + 'x' + canvas.height + ' (' + renderer + ')');
+      }
+    }
+    const wait = T_FREEZE !== null ? 250 : Math.max(0, FRAME_MS - (performance.now() - now));
+    setTimeout(frame, wait);
+  }
+  setTimeout(frame, 0);
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'h') document.body.classList.toggle('hud-off');
+    else if (k === 'r') scaleIdx = (scaleIdx + 1) % SCALES.length;
+    else if (k === 'f') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    }
+    else if (k === 'q' || k === 'escape') { try { window.close(); } catch (_) {} }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>visage-nb-crt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{cursor:none}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+  canvas{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block}
+  #hud{position:fixed;left:12px;bottom:10px;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+       color:#9a9a9a;opacity:.85;pointer-events:none;white-space:pre;text-shadow:0 0 2px #000}
+  body.hud-off #hud{display:none}
+</style>
+</head>
+<body class="hud-off">
+<div id="hud"></div>
+
+<script src="vendor/p5.min.js"></script>
+<script>
+// visage-nb-crt : LE VISAGE SEUL, noir et blanc pur, style cartoon d'après la 2e image de référence
+// (sourcils asymétriques, œil droit plissé, nez bulbeux, grand sourire à grosses dents, rictus
+// suffisant) — tracé en p5.js / Canvas 2D, sur fond noir, dans la zone saine du tube (au-dessus
+// du quart bas défaillant). Animations déterministes : clignements, clin d'œil, regards,
+// sourcils, sourire, rebond du visage ; 6 i/s par défaut (#fps=8 possible), boucle setTimeout
+// (pas de rAF 60 Hz) : Canvas 2D coûte plus cher au CPU que WebGL sur ce portable.
+
+const HASH = location.hash;
+const mT = /(?:^|[#&])t=([0-9.]+)/.exec(HASH);
+const T_FREEZE = mT ? parseFloat(mT[1]) : null;
+const mFps = /fps=([0-9]+)/.exec(HASH);
+const FRAME_MS = 1000 / (mFps ? Math.max(1, parseInt(mFps[1], 10)) : 6);
+const DEBUG = HASH.includes('debug');
+
+let T0 = 0, lastHud = 0, drawCount = 0, fpsShown = 0, lastDbgPose = '', lastDbgBlink = false;
+
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const easeIO = (u) => { u = clamp(u, 0, 1); return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; };
+const h1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+// ---- poses (déterministes) : suffisant de base, regards, clin d'œil, grand sourire, rire... ----
+const EMOTES = [
+  { name: 'suffisant', dur: [0.8, 1.3], closedL: 0, closedR: 0, squint: 0.50, gx: 10, gy: -6, browL: 0, browR: 8, grin: 0.82, tilt: -0.030, bob: 0 },
+  { name: 'gauche',    dur: [0.7, 1.1], closedL: 0, closedR: 0, squint: 0.44, gx: -16, gy: -3, browL: 3, browR: 10, grin: 0.80, tilt: -0.038, bob: 0 },
+  { name: 'droite',    dur: [0.7, 1.0], closedL: 0, closedR: 0, squint: 0.62, gx: 18, gy: -1, browL: 8, browR: 2, grin: 0.79, tilt: -0.015, bob: 0 },
+  { name: 'haut',      dur: [0.6, 0.9], closedL: 0, closedR: 0, squint: 0.40, gx: 4, gy: -12, browL: 10, browR: 12, grin: 0.84, tilt: -0.022, bob: 0 },
+  { name: 'clin',      dur: [0.55, 0.85], closedL: 0, closedR: 1, squint: 0.46, gx: 8, gy: -4, browL: 0, browR: 16, grin: 1.0, tilt: 0.004, bob: -2 },
+  { name: 'grandSourire', dur: [0.6, 0.95], closedL: 0, closedR: 0, squint: 0.24, gx: 0, gy: -4, browL: 10, browR: 10, grin: 1.0, tilt: -0.012, bob: 0 },
+  { name: 'suffisant2', dur: [0.8, 1.2], closedL: 0, closedR: 0, squint: 0.82, gx: 18, gy: 0, browL: 0, browR: 15, grin: 0.72, tilt: -0.035, bob: 0 },
+  { name: 'rire',      dur: [0.55, 0.9], closedL: 1, closedR: 1, squint: 0.38, gx: 0, gy: 0, browL: 8, browR: 8, grin: 0.98, tilt: 0.0, bob: -2 },
+  { name: 'oeilFerme', dur: [0.7, 1.0], closedL: 1, closedR: 0, squint: 0.38, gx: 6, gy: -2, browL: 4, browR: 12, grin: 0.9, tilt: -0.020, bob: 0 },
+];
+const poseKeys = [Object.assign({ t: 0 }, EMOTES[0])];
+let poseNext = 1.1, poseIdx = 0, deck = [], deckCycle = -1;
+
+// chaque cycle de 9 poses mélange toutes les émotions (donc clin d'œil, rire,
+// grand sourire... reviennent à coup sûr, ordre déterministe)
+function emoteFor(i) {
+  const cyc = Math.floor(i / EMOTES.length);
+  if (cyc !== deckCycle) {
+    const idx = EMOTES.map((_, k) => k);
+    for (let a = idx.length - 1; a > 0; a--) {
+      const b = Math.floor(h1(cyc * 9.7 + a * 3.11 + 1.3) * (a + 1));
+      [idx[a], idx[b]] = [idx[b], idx[a]];
+    }
+    // le tout premier clin d'œil arrive tôt : on le place en tête du 1er cycle s'il est plus loin
+    if (cyc === 0) {
+      const k = idx.indexOf(4);
+      if (k > 2) { idx.splice(k, 1); idx.splice(2, 0, 4); }
+    }
+    deck = idx; deckCycle = cyc;
+  }
+  return EMOTES[deck[i % EMOTES.length]];
+}
+
+function ensurePoses(until) {
+  while (poseNext < until) {
+    const i = poseIdx++;
+    const e = emoteFor(i);
+    poseKeys.push({
+      t: poseNext, name: e.name, closedL: e.closedL, closedR: e.closedR, squint: e.squint,
+      gx: e.gx, gy: e.gy, browL: e.browL, browR: e.browR, grin: e.grin, tilt: e.tilt, bob: e.bob
+    });
+    poseNext += e.dur[0] + (e.dur[1] - e.dur[0]) * h1(i * 2.71 + 7.7);
+  }
+}
+function poseAt(t) {
+  ensurePoses(t + 1);
+  let i = poseKeys.length - 1;
+  while (i > 0 && poseKeys[i].t > t) i--;
+  const cur = poseKeys[i], prev = poseKeys[Math.max(0, i - 1)];
+  const k = i === 0 ? 1 : easeIO(clamp((t - cur.t) / 0.13, 0, 1));
+  const mix = (a, b) => a + (b - a) * k;
+  return {
+    name: k >= 0.5 ? cur.name : prev.name,
+    closedL: mix(prev.closedL, cur.closedL), closedR: mix(prev.closedR, cur.closedR),
+    squint: mix(prev.squint, cur.squint),
+    gx: mix(prev.gx, cur.gx), gy: mix(prev.gy, cur.gy),
+    browL: mix(prev.browL, cur.browL), browR: mix(prev.browR, cur.browR),
+    grin: mix(prev.grin, cur.grin), tilt: mix(prev.tilt, cur.tilt), bob: mix(prev.bob, cur.bob)
+  };
+}
+
+// ---- clignements rapides (0,21–0,26 s, un clignement toutes les ~2,4–4,6 s) ----
+const blinks = [];
+let blinkNext = 2.2, blinkIdx = 0;
+function ensureBlinks(until) {
+  while (blinkNext < until || blinks.length === 0) {
+    const i = blinkIdx++;
+    const dur = 0.21 + 0.05 * h1(i * 3.7 + 2.0);
+    blinks.push({ s: blinkNext, e: blinkNext + dur });
+    blinkNext += 2.4 + 2.2 * h1(i * 1.93 + 5.1);
+  }
+}
+function blinkValue(t) {
+  ensureBlinks(t + 1);
+  for (let i = blinks.length - 1; i >= 0; i--) {
+    const b = blinks[i];
+    if (b.s > t) continue;
+    if (t <= b.e) return 1;
+    if (b.e < t) break;
+  }
+  return 0;
+}
+
+// ---------------- rendu p5.js ----------------
+function setup() {
+  pixelDensity(1);
+  createCanvas(640, 480);   // résolution du tube : le CSS agrandit à l'écran (barres noires 16:9)
+  noLoop();
+  fitCss();
+  T0 = performance.now();
+  lastHud = T0;
+  console.log('CRT-ART renderer: p5.js ' + p5.VERSION + ' (Canvas 2D)');
+  console.log('CRT-ART screen: canvas 640x480, fenêtre ' + windowWidth + 'x' + windowHeight + ' dpr=' + (window.devicePixelRatio || 1));
+  tick();
+}
+function fitCss() {
+  const cv = document.querySelector('canvas');
+  if (!cv) return;
+  const sc = Math.min(window.innerWidth / 640, window.innerHeight / 480);
+  cv.style.width = (640 * sc) + 'px';
+  cv.style.height = (480 * sc) + 'px';
+}
+function windowResized() { fitCss(); }
+
+function tick() {
+  const a = performance.now();
+  redraw();
+  const dt = performance.now() - a;
+  const wait = T_FREEZE !== null ? 250 : Math.max(0, FRAME_MS - dt);
+  setTimeout(tick, wait);
+}
+
+function draw() {
+  const t = T_FREEZE !== null ? T_FREEZE : (performance.now() - T0) / 1000;
+  background(0);
+
+  const p = poseAt(t);
+  const blinkOn = blinkValue(t) === 1 && p.closedL < 0.5 && p.closedR < 0.5;
+  const closedL = p.closedL > 0.5 || blinkOn;
+  const closedR = p.closedR > 0.5 || blinkOn;
+
+  const bob = p.bob + 4.0 * Math.sin(t * 2.4) + 1.5 * Math.sin(t * 5.3);
+  const tilt = p.tilt + 0.012 * Math.sin(t * 1.7 + 0.4);
+  const breath = 1.0 + 0.007 * Math.sin(t * 3.1);
+  const gazeX = p.gx + 2.5 * Math.sin(t * 0.9);
+  const gazeY = p.gy + 1.8 * Math.sin(t * 0.7 + 1.2);
+  const browL = p.browL + 1.5 * Math.sin(t * 1.3 + 0.2);
+  const browR = p.browR + 1.5 * Math.sin(t * 1.1 + 1.4);
+  const squintR = clamp(p.squint + 0.06 * Math.sin(t * 1.9), 0.05, 0.95);
+  const grin = clamp(p.grin + 0.035 * Math.sin(t * 2.2 + 0.6), 0.55, 1.0);
+
+  if (DEBUG) {
+    if (p.name !== lastDbgPose) {
+      lastDbgPose = p.name;
+      console.log('CRT-ART t=' + t.toFixed(2) + ' pose=' + p.name +
+        ' closed=' + (closedL ? 'L' : '-') + (closedR ? 'R' : '-') + ' grin=' + grin.toFixed(2));
+    }
+    if (blinkOn !== lastDbgBlink) {
+      lastDbgBlink = blinkOn;
+      if (blinkOn) console.log('CRT-ART t=' + t.toFixed(2) + ' blink=1');
+    }
+  }
+
+  // repère du visage (coordonnées locales relatives au centre du visage)
+  push();
+  translate(320, 204 + bob);
+  rotate(tilt);
+  scale(breath);
+  const ctx = drawingContext;
+
+  drawBrows(ctx, browL, browR);
+  drawEye(ctx, -98, -44, 58, 68, { closed: closedL, gx: gazeX, gy: gazeY, pr: 31, side: -1 });
+  drawEye(ctx, 100, -42, 53, 52, { closed: closedR, gx: gazeX, gy: gazeY, pr: 27, side: 1, hood: squintR });
+  drawNose(ctx, 2, 20 + 1.5 * Math.sin(t * 2.4 + 0.6), 1.0);
+  drawMouth(ctx, grin);
+
+  pop();
+  pop();
+
+  // HUD discret (caché par défaut, touche h)
+  drawCount++;
+  const now = performance.now();
+  if (now - lastHud >= 1000) {
+    fpsShown = drawCount * 1000 / (now - lastHud);
+    drawCount = 0; lastHud = now;
+    document.getElementById('hud').textContent =
+      fpsShown.toFixed(1) + '/' + (1000 / FRAME_MS).toFixed(0) + ' i/s  ' +
+      'visage-nb  p5.js ' + p5.VERSION + ' Canvas 2D\n' +
+      'h hud   f plein écran   q quitter';
+    if (DEBUG) console.log('CRT-ART fps=' + fpsShown.toFixed(2));
+  }
+}
+
+// ---- yeux ----
+function drawEye(ctx, cx, cy, rx, ry, o) {
+  ctx.save();
+  if (o.closed) {
+    // œil fermé : arc blanc épais (∩ joyeux / clin d'œil)
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - rx * 0.95, cy + 8);
+    ctx.bezierCurveTo(cx - rx * 0.55, cy - ry * 0.62, cx + rx * 0.55, cy - ry * 0.62, cx + rx * 0.95, cy + 8);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // blanc de l'œil, pupille et reflets (toujours contenus dans l'ellipse : pas de clip)
+  ctx.save();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const px = cx + o.gx, py = cy + o.gy, pr = o.pr;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(px, py, pr, 0, Math.PI * 2);
+  ctx.fill();
+
+  // reflets blancs
+  ctx.fillStyle = '#fff';
+  const g1x = px + (o.side > 0 ? -pr * 0.30 : -pr * 0.34);
+  const g1y = py + (o.side > 0 ? pr * 0.14 : -pr * 0.38);
+  const g1r = o.side > 0 ? pr * 0.28 : pr * 0.33;
+  ctx.beginPath();
+  ctx.arc(g1x, g1y, g1r, 0, Math.PI * 2);
+  ctx.fill();
+  const g2x = px + (o.side > 0 ? pr * 0.30 : pr * 0.34);
+  const g2y = py + (o.side > 0 ? pr * 0.10 : pr * 0.36);
+  const g2r = pr * 0.15;
+  ctx.beginPath();
+  ctx.arc(g2x, g2y, g2r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // paupière supérieure noire (plissement de l'œil droit)
+  if (o.hood && o.hood > 0.01) {
+    const f = clamp(0.72 * o.hood, 0, 0.72);
+    const yCut = cy - ry + 2 * ry * f;
+    ctx.save();
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.moveTo(cx - rx * 1.35, cy - ry - 6);
+    ctx.lineTo(cx + rx * 1.35, cy - ry - 6);
+    ctx.lineTo(cx + rx * 1.35, yCut - 3);
+    ctx.quadraticCurveTo(cx, yCut + 9, cx - rx * 1.35, yCut - 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// ---- sourcils ----
+function drawBrows(ctx, browL, browR) {
+  ctx.save();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 13;
+  ctx.lineCap = 'round';
+  // gauche : court, haut, bien arqué
+  ctx.beginPath();
+  ctx.moveTo(-160, -122 - browL);
+  ctx.bezierCurveTo(-114, -152 - browL, -62, -148 - browL, -26, -114 - browL);
+  ctx.stroke();
+  // droit : plus long, plus bas, incliné vers l'extérieur (air suffisant)
+  ctx.beginPath();
+  ctx.moveTo(20, -106 - browR);
+  ctx.bezierCurveTo(72, -132 - browR, 126, -136 - browR, 174, -118 - browR);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---- nez bulbeux : blob noir cerclé de blanc + reflet ----
+function drawNose(ctx, x, y, sc) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-0.10);
+  ctx.scale(sc, sc);
+  ctx.beginPath();
+  ctx.moveTo(-24, 4);
+  ctx.bezierCurveTo(-28, -15, -14, -27, 4, -23);
+  ctx.bezierCurveTo(22, -22, 34, -6, 29, 12);
+  ctx.bezierCurveTo(23, 30, 4, 35, -14, 27);
+  ctx.bezierCurveTo(-22, 22, -27, 15, -24, 4);
+  ctx.closePath();
+  ctx.fillStyle = '#000';
+  ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 8;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  // reflet blanc sur le dessus du nez
+  ctx.beginPath();
+  ctx.moveTo(-12, -10);
+  ctx.quadraticCurveTo(-5, -18, 4, -16);
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#fff';
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---- bouche : grand sourire ouvert, gros dentier blanc, contour blanc ----
+function drawMouth(ctx, g) {
+  const xL = -190, yL = 40, xR = 192, yR = 32;   // coin droit plus haut = rictus
+  const yb = 72 + 54 * g;                        // bas du sourire au centre
+  const B = (8 * yb - 72) / 6;                   // contrôle des courbes du bas
+
+  const mouthPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(xL, yL);
+    ctx.bezierCurveTo(-95, 78, 95, 74, xR, yR);
+    ctx.bezierCurveTo(110, B, -110, B, xL, yL);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  mouthPath();
+  ctx.fillStyle = '#000';
+  ctx.fill();
+
+  // dents : 4 grosses dents blanches, détachées du contour par un liseré noir
+  ctx.save();
+  // zone intérieure : lèvre haute rentrée pour laisser un liseré noir net
+  ctx.beginPath();
+  ctx.moveTo(xL + 26, yL + 16);
+  ctx.bezierCurveTo(-85, 88, 85, 84, xR - 26, yR + 16);
+  ctx.bezierCurveTo(105, B - 14, -105, B - 14, xL + 26, yL + 16);
+  ctx.closePath();
+  ctx.clip();
+  const n = 4, x0 = -150, x1 = 150, gap = 12;
+  const tw = (x1 - x0 - (n - 1) * gap) / n;
+  const base = 59 + 54 * g;
+  const offs = [0, 3, 1, -2];
+  for (let i = 0; i < n; i++) {
+    const tx = x0 + i * (tw + gap);
+    const tb = base + offs[i];
+    const top = -30;
+    ctx.beginPath();
+    ctx.roundRect(tx, top, tw, tb - top, 16);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // contour des lèvres
+  mouthPath();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 7.5;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---- clavier ----
+function keyPressed() {
+  const k = key.toLowerCase();
+  if (k === 'h') document.body.classList.toggle('hud-off');
+  else if (k === 'f') {
+    const el = document.documentElement;
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+  }
+  else if (k === 'q' || keyCode === ESCAPE) { try { window.close(); } catch (e) {} }
+}
+</script>
+</body>
+</html>
